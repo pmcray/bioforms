@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+*.obj
+*.ply
+*.mp4
+renders/*.png
+renders/*.mp4
+renders/*.json
+!renders/.gitkeep

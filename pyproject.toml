@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bioforms"
+version = "0.1.0"
+description = "Procedural L-system, SDF, and kinematic engine for exotic bioforms, alien heptamorphoids, and arachnid-reaction morphologies."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24.0",
+    "scipy>=1.11.0",
+    "numba>=0.58.0",
+    "Pillow>=10.0.0",
+    "scikit-image>=0.22.0",
+    "imageio>=2.31.0",
+]
+
+[project.optional-dependencies]
+gpu = ["taichi>=1.7.0"]
+dev = ["pytest>=7.4.0"]
+
+[project.scripts]
+bioforms = "bioforms.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["bioforms*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
