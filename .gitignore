@@ -12,3 +12,4 @@ renders/*.png
 renders/*.mp4
 renders/*.json
 !renders/.gitkeep
+evolved/

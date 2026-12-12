@@ -26,6 +26,7 @@ from ..anatomy.primitives import (
 )
 from ..anatomy.sdf import CompiledSDFScene, compile_sdf_scene, evaluate_sdf
 from ..anatomy.kinematics import pose_scene
+from ..anatomy.turing import TURING_PRESETS, generate_turing_volume, sample_turing_and_grad
 
 
 @dataclass
@@ -135,8 +136,10 @@ def _shade_materials(
     ao: np.ndarray,
     key_dir: np.ndarray,
     rim_dir: np.ndarray,
+    turing_preset_name: str = "labyrinth_carapace",
+    turing_seed: int = 7,
 ) -> np.ndarray:
-    """Compute physically-inspired chitinous / arachnid material shading."""
+    """Compute chitinous / arachnid shading driven by a 3D Gray-Scott Turing volume."""
     n = pts.shape[0]
     albedo = np.zeros((n, 3), dtype=np.float64)
     spec_power = np.full(n, 36.0, dtype=np.float64)
@@ -145,53 +148,76 @@ def _shade_materials(
     sss_strength = np.zeros(n, dtype=np.float64)
     emissive = np.zeros((n, 3), dtype=np.float64)
 
-    # Spatial subtle organic mottle (deterministic trig micro-variation)
-    mottle = 0.5 + 0.5 * np.sin(pts[:, 0] * 7.3 + np.cos(pts[:, 2] * 6.1) + pts[:, 1] * 5.2)
+    # Sample genuine 3D Gray-Scott reaction-diffusion volume + spatial gradient
+    preset = TURING_PRESETS.get(turing_preset_name, TURING_PRESETS["labyrinth_carapace"])
+    vol = generate_turing_volume(preset.name, grid_size=40, seed=turing_seed)
+    t_val, t_grad = sample_turing_and_grad(pts, vol, scale=preset.scale)
+    t_contrast = np.clip((t_val - 0.5) * preset.contrast + 0.5, 0.0, 1.0)
 
-    # MAT_CHITIN (0): dark wet obsidian-umber with beetle-shell iridescence
+    # Project 3D Turing gradient onto tangent plane for tactile dermal grooves / pores
+    # (Skip obsidian ocelli so eyes stay mirror-smooth!)
+    bump_mask = (mats != MAT_OCELLUS) & (mats != MAT_CLAW)
+    dot_gn = np.sum(t_grad * normals, axis=1, keepdims=True)
+    surf_grad = t_grad - dot_gn * normals
+    bump_w = np.where(mats == MAT_CARAPACE, preset.bump_strength * 1.45, preset.bump_strength * 0.75)
+    bump_w = np.where(bump_mask, bump_w, 0.0)
+    normals = normals - surf_grad * bump_w[:, None]
+    normals = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+
+    # Darken recessed Turing pores / grooves slightly to heighten trypophobic/armored relief
+    pore_ao = np.where(bump_mask, 0.72 + 0.28 * t_contrast, 1.0)
+    ao = ao * pore_ao
+
+    # MAT_CHITIN (0): dark wet obsidian-umber with Turing-modulated iridescence & warning veins
     m0 = mats == MAT_CHITIN
-    albedo[m0] = np.array([0.09, 0.075, 0.085]) + mottle[m0, None] * np.array([0.05, 0.03, 0.02])
-    spec_power[m0] = 64.0
-    spec_strength[m0] = 0.85
-    irid_strength[m0] = 0.45
+    albedo[m0] = np.array([0.06, 0.05, 0.065]) + t_contrast[m0, None] * np.array([0.11, 0.075, 0.045])
+    spec_power[m0] = 68.0
+    spec_strength[m0] = 0.88
+    irid_strength[m0] = 0.35 + 0.35 * t_contrast[m0]
 
-    # MAT_CARAPACE (1): deep armored maroon-charcoal plates
+    # MAT_CARAPACE (1): armored maroon-charcoal plates with stark Turing aposematic markings
     m1 = mats == MAT_CARAPACE
-    albedo[m1] = np.array([0.13, 0.06, 0.07]) + mottle[m1, None] * np.array([0.07, 0.04, 0.02])
-    spec_power[m1] = 48.0
-    spec_strength[m1] = 0.72
-    irid_strength[m1] = 0.35
+    if preset.name == "venom_warning":
+        albedo[m1] = np.array([0.045, 0.032, 0.042]) + (t_contrast[m1, None] ** 1.4) * np.array([0.38, 0.14, 0.04])
+    elif preset.name == "trypo_pores":
+        # Pale bone-plum ridges surrounding dark sunken pores
+        albedo[m1] = np.array([0.035, 0.022, 0.032]) + (t_contrast[m1, None] ** 0.85) * np.array([0.24, 0.14, 0.15])
+    else:
+        albedo[m1] = np.array([0.065, 0.032, 0.045]) + t_contrast[m1, None] * np.array([0.19, 0.095, 0.075])
+    spec_power[m1] = 52.0
+    spec_strength[m1] = 0.78
+    irid_strength[m1] = 0.28 + 0.25 * t_contrast[m1]
 
-    # MAT_MEMBRANE (2): pale uncanny fleshy-amber translucent joints
+    # MAT_MEMBRANE (2): pale uncanny fleshy-amber translucent joints with vascular Turing veins
     m2 = mats == MAT_MEMBRANE
-    albedo[m2] = np.array([0.52, 0.38, 0.27]) + mottle[m2, None] * np.array([0.08, 0.05, 0.02])
-    spec_power[m2] = 18.0
-    spec_strength[m2] = 0.30
-    sss_strength[m2] = 0.65
+    albedo[m2] = np.array([0.46, 0.31, 0.22]) + t_contrast[m2, None] * np.array([0.14, 0.08, 0.04])
+    spec_power[m2] = 20.0
+    spec_strength[m2] = 0.32
+    sss_strength[m2] = 0.70
 
     # MAT_OCELLUS (3): pitch-black wet obsidian eyes with intense specular catchlight
     m3 = mats == MAT_OCELLUS
-    albedo[m3] = np.array([0.012, 0.014, 0.018])
-    spec_power[m3] = 220.0
-    spec_strength[m3] = 2.40
-    irid_strength[m3] = 0.25
+    albedo[m3] = np.array([0.010, 0.012, 0.016])
+    spec_power[m3] = 240.0
+    spec_strength[m3] = 2.60
+    irid_strength[m3] = 0.22
 
-    # MAT_CLAW (4): sharp dark keratin spines & terminal claws
+    # MAT_CLAW (4): sharp dark keratin spines, mandibles & terminal claws
     m4 = mats == MAT_CLAW
-    albedo[m4] = np.array([0.045, 0.038, 0.035])
-    spec_power[m4] = 90.0
-    spec_strength[m4] = 0.90
+    albedo[m4] = np.array([0.038, 0.032, 0.030])
+    spec_power[m4] = 95.0
+    spec_strength[m4] = 0.95
 
-    # MAT_BIOLUM (5): eerie deep-sea cyan-amber bioluminescence
+    # MAT_BIOLUM (5): eerie deep-sea cyan-emerald bioluminescence modulated by Turing veins
     m5 = mats == MAT_BIOLUM
-    albedo[m5] = np.array([0.08, 0.35, 0.32])
-    emissive[m5] = np.array([0.22, 1.05, 0.85]) * (0.75 + 0.25 * mottle[m5, None])
-    spec_power[m5] = 40.0
-    spec_strength[m5] = 0.50
+    albedo[m5] = np.array([0.06, 0.32, 0.30])
+    emissive[m5] = np.array([0.20, 1.10, 0.88]) * (0.55 + 0.55 * t_contrast[m5, None])
+    spec_power[m5] = 42.0
+    spec_strength[m5] = 0.52
 
     # MAT_BARK (6): extinct prehistoric flora bark
     m6 = mats == MAT_BARK
-    albedo[m6] = np.array([0.22, 0.17, 0.12]) + mottle[m6, None] * np.array([0.06, 0.07, 0.03])
+    albedo[m6] = np.array([0.19, 0.14, 0.10]) + t_contrast[m6, None] * np.array([0.10, 0.09, 0.04])
     spec_power[m6] = 10.0
     spec_strength[m6] = 0.12
 
@@ -216,7 +242,7 @@ def _shade_materials(
     sss_col = np.array([0.85, 0.28, 0.14]) * (wrap * sss_strength)[:, None] * (0.4 + 0.6 * shadow[:, None])
 
     # Iridescent chitin Fresnel tint (shifts teal -> violet -> bronze at grazing angles)
-    irid_phase = 2.6 * ndotv + 0.8 * mottle
+    irid_phase = 2.6 * ndotv + 1.1 * t_contrast
     irid_rgb = np.stack(
         [
             0.35 + 0.35 * np.cos(irid_phase + 0.4),
@@ -247,6 +273,7 @@ def render_bioform(
     camera: Optional[CameraConfig] = None,
     compiled: Optional[CompiledSDFScene] = None,
     ground_scene: bool = True,
+    fixed_frame_bounds: Optional[tuple[np.ndarray, np.ndarray]] = None,
 ) -> np.ndarray:
     """Render a ``BioformScene`` into an ``(H, W, 3)`` uint8 RGB image."""
     cam = camera or CameraConfig()
@@ -256,8 +283,9 @@ def render_bioform(
 
     sdf_scene = compiled if compiled is not None else compile_sdf_scene(work_scene)
     bmin, bmax = sdf_scene.bmin, sdf_scene.bmax
-    center = 0.5 * (bmin + bmax)
-    radius = float(0.5 * np.linalg.norm(bmax - bmin))
+    frame_bmin, frame_bmax = fixed_frame_bounds if fixed_frame_bounds is not None else (bmin, bmax)
+    center = 0.5 * (frame_bmin + frame_bmax)
+    radius = float(0.5 * np.linalg.norm(frame_bmax - frame_bmin))
     radius = max(radius, 0.5)
 
     # Place camera on orbit sphere around bioform center
@@ -371,7 +399,18 @@ def render_bioform(
         b_view = -rd[b_pix]
         b_sh = _soft_shadow(bp + bn * 0.012, key_dir, sdf_scene, steps=16, k_soft=9.0)
         b_ao = _ambient_occlusion(bp, bn, sdf_scene)
-        rgb[b_pix] = _shade_materials(bp, bn, b_view, mat_bio[b_pix], b_sh, b_ao, key_dir, rim_dir)
+        rgb[b_pix] = _shade_materials(
+            bp,
+            bn,
+            b_view,
+            mat_bio[b_pix],
+            b_sh,
+            b_ao,
+            key_dir,
+            rim_dir,
+            turing_preset_name=work_scene.turing_preset,
+            turing_seed=work_scene.turing_seed,
+        )
 
     # ACES tone mapping + sRGB gamma
     rgb = _aces_tonemap(rgb)
@@ -386,6 +425,51 @@ def save_png(image: np.ndarray, path: str | Path) -> Path:
     return out
 
 
+def _encode_video(frames: list[np.ndarray], out: Path, fps: int) -> None:
+    """Encode RGB uint8 frames to MP4 (PyAV -> OpenCV fallback) or animated GIF."""
+    if out.suffix.lower() == ".gif":
+        pil_frames = [Image.fromarray(f, mode="RGB") for f in frames]
+        pil_frames[0].save(
+            out,
+            save_all=True,
+            append_images=pil_frames[1:],
+            duration=int(round(1000.0 / max(fps, 1))),
+            loop=0,
+        )
+        return
+
+    try:
+        import av
+
+        h, w, _ = frames[0].shape
+        with av.open(str(out), mode="w") as container:
+            codec_name = "libx264"
+            try:
+                stream = container.add_stream(codec_name, rate=fps)
+            except Exception:
+                stream = container.add_stream("mpeg4", rate=fps)
+            stream.width = w
+            stream.height = h
+            stream.pix_fmt = "yuv420p"
+            for rgb in frames:
+                vf = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                for packet in stream.encode(vf):
+                    container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+        return
+    except Exception:
+        pass
+
+    import cv2
+
+    h, w, _ = frames[0].shape
+    writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (w, h))
+    for rgb in frames:
+        writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+    writer.release()
+
+
 def render_animation_mp4(
     scene: BioformScene,
     out_path: str | Path,
@@ -395,15 +479,16 @@ def render_animation_mp4(
     turntable_deg: float = 45.0,
     camera: Optional[CameraConfig] = None,
 ) -> Path:
-    """Render a kinematic + subtle orbit MP4 animation of a bioform."""
-    import imageio.v2 as imageio
-
+    """Render a kinematic + subtle orbit MP4 (or GIF) animation of a bioform."""
     base_cam = camera or CameraConfig(width=384, height=384)
     base_scene = scene.copy()
     if base_cam.ground_plane:
         base_scene.ground_to_y0()
 
-    # Keep consistent framing bounds from rest pose so the camera never jitters
+    # Lock camera framing bounds across the animation so the camera stays rock-steady
+    base_bmin, base_bmax = base_scene.bounds()
+    fixed_bounds = (base_bmin - 0.35, base_bmax + 0.35)
+
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -422,7 +507,9 @@ def render_animation_mp4(
             max_steps=base_cam.max_steps,
             hit_eps=base_cam.hit_eps,
         )
-        rendered_frames.append(render_bioform(posed, camera=cam_i, ground_scene=False))
+        rendered_frames.append(
+            render_bioform(posed, camera=cam_i, ground_scene=False, fixed_frame_bounds=fixed_bounds)
+        )
 
-    imageio.mimsave(str(out), rendered_frames, fps=fps)
+    _encode_video(rendered_frames, out, fps=fps)
     return out

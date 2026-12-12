@@ -20,6 +20,8 @@ In addition to standard ABOP 3D turtle commands (`F`, `f`, `+`, `-`, `&`, `^`, `
 | `@C(len, r0, r1)` | Draw a tapered chitinous segment from radius `r0` to `r1` |
 | `@J(r)` | Place a swollen articulated joint condyle at current position |
 | `@O(rx, ry, rz)` | Place an oriented carapace / cephalothorax / abdomen ellipsoid |
+| `@P(n, w, step, arch)` | Emit `n` overlapping shingled thoracic/abdominal armor tergite plates |
+| `@H(len, r, curve)` | Emit a curved serrated hooked mandible, fang, or tarsal sickle claw |
 | `@S(n, len, angle)` | Emit a whorl of `n` sensory spines / setae around the heading axis |
 | `@E(n, r, spread)` | Place a cluster of `n` obsidian ocelli (eyes) on the current surface |
 | `@M(mat_id)` | Switch material (`0=chitin`, `1=carapace`, `2=membrane`, `3=ocellus`, `4=claw`, `5=biolum`) |
@@ -34,11 +36,14 @@ python3 -m bioforms list
 # Inspect morphology & Arachnid-reaction metrics
 python3 -m bioforms inspect grammars/heptamorphoid_stalker.l --iter 3
 
-# Render a crisp SDF still image
-python3 -m bioforms render grammars/heptamorphoid_stalker.l --iter 3 --out renders/stalker.png
+# Render a crisp SDF still image (with optional 3D Gray-Scott Turing dermis override)
+python3 -m bioforms render grammars/heptamorphoid_reaper.l --turing trypo_pores --out renders/reaper.png
 
 # Render a kinematic skitter / metachronal animation (MP4)
-python3 -m bioforms animate grammars/heptamorphoid_stalker.l --iter 3 --frames 48 --out renders/stalker.mp4
+python3 -m bioforms animate grammars/heptamorphoid_reaper.l --mode skitter --frames 36 --out renders/reaper_skitter.mp4
+
+# Evolutionarily breed diverse, high-Arachnid-Index alien bioform grammars
+python3 -m bioforms evolve --generations 10 --pop 18 --top 3 --render-top --out-dir evolved/
 
 # Export watertight Marching Cubes OBJ + Cosmic Engine JSON interchange
 python3 -m bioforms export grammars/heptamorphoid_stalker.l --iter 3 --out renders/stalker.obj --scene-json renders/stalker.json

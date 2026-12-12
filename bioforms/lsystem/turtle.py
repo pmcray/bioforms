@@ -116,6 +116,8 @@ class BioformTurtle:
         rib_freq = 18.0
         rib_amp = 0.012
         pipe_exp = 2.0
+        turing_preset = "labyrinth_carapace"
+        turing_seed = 7
 
         if context is not None:
             angle = float(context.get("angle", angle))
@@ -125,6 +127,8 @@ class BioformTurtle:
             rib_freq = float(context.get("chitin_rib_freq", rib_freq))
             rib_amp = float(context.get("chitin_rib_amp", rib_amp))
             pipe_exp = float(context.get("pipe_exponent", pipe_exp))
+            turing_preset = str(context.get("turing_preset", turing_preset))
+            turing_seed = int(float(context.get("turing_seed", turing_seed)))
             if tropism is None:
                 grav = float(context.get("gravity", 0.0))
                 photo = float(context.get("phototropism", 0.0))
@@ -145,6 +149,8 @@ class BioformTurtle:
             smooth_k=smooth_k,
             chitin_rib_freq=rib_freq,
             chitin_rib_amp=rib_amp,
+            turing_preset=turing_preset,
+            turing_seed=turing_seed,
             metadata=dict(context.metadata) if context is not None else {},
         )
         if context is not None:
@@ -325,6 +331,96 @@ class BioformTurtle:
                         kinematics=[k.copy() for k in state.kinematics],
                     )
                 )
+
+            elif ch == "@P":
+                # Overlapping segmented thoracic / abdominal armor tergite plates
+                # @P(count, width, step_len, arch_deg)
+                n_plates = max(int(round(p[0])) if len(p) >= 1 else 5, 1)
+                w_base = float(p[1]) if len(p) >= 2 else max(state.radius * 4.0, 0.35)
+                step_l = float(p[2]) if len(p) >= 3 else w_base * 0.42
+                arch_deg = float(p[3]) if len(p) >= 4 else 14.0
+                for k in range(n_plates):
+                    frac = k / float(max(n_plates - 1, 1))
+                    # Spindle profile: swells through mid-abdomen, tapers sharply at rear
+                    profile = 0.62 + 0.55 * np.sin(np.pi * (0.15 + 0.78 * frac))
+                    rx = w_base * profile
+                    ry = step_l * 0.78
+                    rz = w_base * profile * 0.56
+                    # Slight shingled dorsal overlap pitch
+                    R_shingle = _rot_matrix(state.left, np.radians(-arch_deg))
+                    plate_basis = R_shingle @ np.column_stack([state.left, state.heading, state.up])
+                    scene.ellipsoids.append(
+                        Ellipsoid(
+                            pos=state.position.copy(),
+                            radii=np.array([rx, ry, rz], dtype=np.float64),
+                            basis=plate_basis,
+                            material=state.material,
+                            limb_group=state.limb_group,
+                            kinematics=[kb.copy() for kb in state.kinematics],
+                        )
+                    )
+                    if k < n_plates - 1:
+                        _rotate(state.left, arch_deg * 0.32)
+                        state.position = state.position + state.heading * step_l
+
+            elif ch == "@H":
+                # Curved serrated hooked mandible / fang / tarsal sickle claw
+                # @H(length, base_radius, curve_deg)
+                tot_len = float(p[0]) if len(p) >= 1 else 0.55
+                r_base = float(p[1]) if len(p) >= 2 else max(state.radius * 0.9, 0.03)
+                curve_deg = float(p[2]) if len(p) >= 3 else 58.0
+                n_segs = 3
+                seg_l = tot_len / n_segs
+                step_ang = curve_deg / n_segs
+                for k in range(n_segs):
+                    r0 = r_base * (1.0 - 0.28 * k)
+                    r1 = max(r_base * (1.0 - 0.31 * (k + 1)), 0.005)
+                    start = state.position.copy()
+                    end = start + state.heading * seg_l
+                    scene.capsules.append(
+                        TaperedCapsule(
+                            seg_id=next_seg_id,
+                            parent_id=state.parent_seg_id,
+                            start=start,
+                            end=end,
+                            r0=r0,
+                            r1=r1,
+                            material=MAT_CLAW,
+                            branch_depth=state.branch_depth,
+                            limb_group=state.limb_group,
+                            is_spine=False,
+                            kinematics=[kb.copy() for kb in state.kinematics],
+                        )
+                    )
+                    state.parent_seg_id = next_seg_id
+                    next_seg_id += 1
+                    # Inner serrated denticle tooth along the concave edge
+                    if k < n_segs - 1:
+                        tooth_dir = (
+                            np.sign(curve_deg if curve_deg != 0 else 1.0) * state.left * 0.85
+                            + state.heading * 0.35
+                        )
+                        tooth_dir /= np.linalg.norm(tooth_dir)
+                        t_start = 0.5 * (start + end)
+                        t_end = t_start + tooth_dir * (r0 * 2.1)
+                        scene.capsules.append(
+                            TaperedCapsule(
+                                seg_id=next_seg_id,
+                                parent_id=state.parent_seg_id,
+                                start=t_start,
+                                end=t_end,
+                                r0=max(r0 * 0.38, 0.008),
+                                r1=0.004,
+                                material=MAT_CLAW,
+                                branch_depth=state.branch_depth + 1,
+                                limb_group=state.limb_group,
+                                is_spine=True,
+                                kinematics=[kb.copy() for kb in state.kinematics],
+                            )
+                        )
+                        next_seg_id += 1
+                    state.position = end
+                    _rotate(state.up, step_ang)
 
             elif ch == "@S":
                 # Emit a radial whorl of sharp sensory spines / setae around current axis

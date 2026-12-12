@@ -275,6 +275,8 @@ class BioformScene:
     smooth_k: float = 0.08
     chitin_rib_freq: float = 18.0
     chitin_rib_amp: float = 0.012
+    turing_preset: str = "labyrinth_carapace"
+    turing_seed: int = 7
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def copy(self) -> "BioformScene":
@@ -288,6 +290,8 @@ class BioformScene:
             smooth_k=self.smooth_k,
             chitin_rib_freq=self.chitin_rib_freq,
             chitin_rib_amp=self.chitin_rib_amp,
+            turing_preset=self.turing_preset,
+            turing_seed=self.turing_seed,
             metadata=dict(self.metadata),
         )
 
@@ -349,6 +353,8 @@ class BioformScene:
             "smooth_k": float(self.smooth_k),
             "chitin_rib_freq": float(self.chitin_rib_freq),
             "chitin_rib_amp": float(self.chitin_rib_amp),
+            "turing_preset": str(self.turing_preset),
+            "turing_seed": int(self.turing_seed),
             "metadata": self.metadata,
             "capsules": [c.to_dict() for c in self.capsules],
             "ellipsoids": [e.to_dict() for e in self.ellipsoids],
@@ -364,6 +370,8 @@ class BioformScene:
             smooth_k=float(d.get("smooth_k", 0.08)),
             chitin_rib_freq=float(d.get("chitin_rib_freq", 18.0)),
             chitin_rib_amp=float(d.get("chitin_rib_amp", 0.012)),
+            turing_preset=str(d.get("turing_preset", "labyrinth_carapace")),
+            turing_seed=int(d.get("turing_seed", 7)),
             metadata=dict(d.get("metadata", {})),
             capsules=[TaperedCapsule.from_dict(c) for c in d.get("capsules", [])],
             ellipsoids=[Ellipsoid.from_dict(e) for e in d.get("ellipsoids", [])],

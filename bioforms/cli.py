@@ -10,6 +10,9 @@ from .lsystem.rewriter import LSystemRewriter
 from .lsystem.turtle import BioformTurtle
 from .anatomy.metrics import analyze_bioform
 from .anatomy.primitives import BioformScene
+from .anatomy.turing import TURING_PRESETS
+from .evolve import evolve_bioforms
+from .evolve.breeder import save_evolved_elites
 from .render.raymarch import CameraConfig, render_animation_mp4, render_bioform, save_png
 from .render.export import export_capsule_obj, export_sdf_obj, export_sdf_ply
 
@@ -63,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ren.add_argument("--distance-scale", type=float, default=2.55)
     p_ren.add_argument("--no-ground", action="store_true")
     p_ren.add_argument("--pipe-model", action="store_true")
+    p_ren.add_argument("--turing", choices=sorted(TURING_PRESETS.keys()), default=None, help="Override 3D Turing surface preset")
     p_ren.add_argument("--out", required=True, help="Output PNG path")
 
     # animate
@@ -75,8 +79,23 @@ def main(argv: list[str] | None = None) -> int:
     p_anim.add_argument("--fps", type=int, default=18)
     p_anim.add_argument("--width", type=int, default=384)
     p_anim.add_argument("--height", type=int, default=384)
+    p_anim.add_argument("--azimuth", type=float, default=28.0)
+    p_anim.add_argument("--elevation", type=float, default=24.0)
     p_anim.add_argument("--turntable", type=float, default=45.0)
+    p_anim.add_argument("--turing", choices=sorted(TURING_PRESETS.keys()), default=None)
     p_anim.add_argument("--out", required=True, help="Output MP4 path")
+
+    # evolve
+    p_evo = sub.add_parser("evolve", help="Evolutionarily breed diverse, high-Arachnid-Index alien bioform grammars")
+    p_evo.add_argument("--generations", type=int, default=8)
+    p_evo.add_argument("--pop", type=int, default=16)
+    p_evo.add_argument("--top", type=int, default=4, help="Number of diverse elite species to save")
+    p_evo.add_argument("--seed", type=int, default=42)
+    p_evo.add_argument("--any-symmetry", action="store_true", help="Do not bias toward 7-fold heptamerous symmetry")
+    p_evo.add_argument("--out-dir", default="evolved", help="Directory to save evolved .l grammars and evolution_log.json")
+    p_evo.add_argument("--render-top", action="store_true", help="Also render PNG stills for the saved elites")
+    p_evo.add_argument("--width", type=int, default=384)
+    p_evo.add_argument("--height", type=int, default=384)
 
     # export
     p_exp = sub.add_parser("export", help="Export watertight SDF OBJ/PLY and/or Cosmic Engine JSON scene")
@@ -102,12 +121,38 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {g.name:<28s} {first_line}")
         return 0
 
+    if args.command == "evolve":
+        elites, history = evolve_bioforms(
+            generations=args.generations,
+            pop_size=args.pop,
+            elite_count=args.top,
+            seed=args.seed,
+            prefer_heptamerous=not args.any_symmetry,
+        )
+        saved = save_evolved_elites(elites, history, args.out_dir)
+        print(f"Evolution complete ({args.generations} gens x {args.pop} pop). Top {len(elites)} diverse elites:")
+        for rank, (spec, g_path) in enumerate(zip(elites, saved), start=1):
+            print(
+                f"  #{rank} {spec.lineage_id:<14s} fitness={spec.fitness:.3f} "
+                f"arachnid={spec.report.arachnid_index:.2f} hept={spec.report.heptamerous_score:.2f} "
+                f"limbs={spec.genome.n_limbs} turing={spec.genome.turing_preset} -> {g_path}"
+            )
+            if args.render_top:
+                sc = build_scene_from_grammar(g_path)
+                img = render_bioform(sc, camera=CameraConfig(width=args.width, height=args.height, azimuth_deg=28.0, elevation_deg=24.0))
+                png_path = g_path.with_suffix(".png")
+                save_png(img, png_path)
+                print(f"       rendered {png_path}")
+        return 0
+
     scene = build_scene_from_grammar(
         args.grammar,
         iterations=getattr(args, "iter", None),
         seed=getattr(args, "seed", 42),
         use_pipe_model=getattr(args, "pipe_model", False),
     )
+    if getattr(args, "turing", None):
+        scene.turing_preset = args.turing
 
     if args.command == "inspect":
         report = analyze_bioform(scene)
@@ -131,7 +176,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "animate":
-        cam = CameraConfig(width=args.width, height=args.height)
+        cam = CameraConfig(
+            width=args.width,
+            height=args.height,
+            azimuth_deg=args.azimuth,
+            elevation_deg=args.elevation,
+        )
         out = render_animation_mp4(
             scene,
             out_path=args.out,

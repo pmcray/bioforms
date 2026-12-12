@@ -19,6 +19,7 @@ from .primitives import (
 from .sdf import CompiledSDFScene, compile_sdf_scene, evaluate_sdf, extract_mesh
 from .kinematics import pose_scene
 from .metrics import MorphologyReport, analyze_bioform
+from .turing import TURING_PRESETS, TuringPreset, generate_turing_volume, sample_turing_and_grad
 
 __all__ = [
     "BioformScene",
@@ -42,4 +43,8 @@ __all__ = [
     "pose_scene",
     "MorphologyReport",
     "analyze_bioform",
+    "TURING_PRESETS",
+    "TuringPreset",
+    "generate_turing_volume",
+    "sample_turing_and_grad",
 ]
