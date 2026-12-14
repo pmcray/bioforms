@@ -7,9 +7,14 @@ Split cleanly from `cosmic_engine` so alien morphology development can move rapi
 ## Architecture
 
 - **`bioforms.lsystem`** — Parametric, stochastic, conditional, and **branch-aware context-sensitive** (ABOP §1.6.3) L-system parser and rewriter with seeded deterministic RNG, nested expression evaluation, and an extended exotic-anatomy 3D turtle.
-- **`bioforms.biosim`** — Closed-loop environmental tropism (gravitropism, phototropism, and **substrate-grasping attraction** so splayed appendages plant onto surfaces) and Pipe Model branch/limb thickening that directly drives exported geometry.
-- **`bioforms.anatomy`** — Compositional 3D SDF skinning (tapered capsules, bulbous joint condyles, carapace ellipsoids, spines/setae, clustered obsidian ocelli, smooth-min chitinous blending), Marching Cubes watertight mesh extraction, **7-limb metachronal & skitter kinematics**, and an **Arachnid / Uncanny morphological metrics** analyzer.
-- **`bioforms.render`** — Deterministic 3D SDF raymarcher (iridescent wet chitin, soft shadows, AO, obsidian ocelli reflections, ground contact shadows, ACES filmic tone mapping; optional Taichi acceleration), turntable/kinematic MP4 renderer, and OBJ/PLY/JSON exporters.
+- **`bioforms.biosim`** — Closed-loop environmental tropism (gravitropism, phototropism, substrate-grasping attraction), Pipe Model branch/limb thickening, and **substrate-contact foot-planting IK** (`plant_feet_to_substrate`) with anti-flagpole posture correction that keeps joint condyles, spines, and webbed membranes locked to their parent capsules.
+- **`bioforms.anatomy`** — Compositional 3D SDF skinning (tapered capsules, bulbous joint condyles, carapace ellipsoids, shingled armor plates, serrated hooked mandibles, spines/setae, clustered obsidian ocelli, **negative-SDF trypophobic dermal pores**, and **translucent joint webbing membranes**), **3D Gray-Scott reaction-diffusion (Turing) dermis** volumes, Marching Cubes watertight mesh extraction, **7-limb metachronal, skitter, and breathing kinematics**, and an **Arachnid / Uncanny morphological metrics** analyzer.
+- **`bioforms.critic`** — **Three-tier Horror Critic** for automated and hybrid-visual evolutionary selection:
+  - *Tier 1 (`SilhouetteHorrorCritic`)* — Fast deterministic CPU perceptual/silhouette & 3D posture scorer (isoperimetric spikiness, negative-space leg splay, chiral asymmetry, grounded foot contact, anti-flagpole penalty, dermal pores, and joint webbing).
+  - *Tier 2 (`contact_sheet`)* — Labeled multi-specimen contact-sheet rendering and structured `SelectionDecision` persistence for human or multimodal visual curation.
+  - *Tier 3 (`VLMHorrorCritic`)* — Pluggable Vision-Language Model critic (lazy-loaded ML dependencies; default `Qwen/Qwen2-VL-2B-Instruct`) scoring arachnid dread, alien unfamiliarity, organic believability, predatory silhouette, visceral detail, and artifact penalty.
+- **`bioforms.evolve`** — **Multi-bauplan parametric genome** (`BioformGenome`) spanning 4 cross-breedable alien body plans (`stalker`, `scolopendra`, `ocellar_crown`, `weaver`) that compile directly to editable `.l` L-system grammars, plus a diversity-preserving evolutionary breeder (`evolve_bioforms`) and step-by-step `EvolutionCampaign` runner.
+- **`bioforms.render`** — Deterministic 3D SDF raymarcher (iridescent wet chitin, 3D Turing pigmentation and dermal bump perturbation, `predator_horror` & `clinical` lighting presets, `stance` / `portrait` / `top_silhouette` camera presets, soft shadows, AO, obsidian ocelli reflections, ground contact shadows, ACES filmic tone mapping; optional Taichi acceleration), PyAV MP4 kinematic animation encoder, and watertight OBJ/PLY + `BioformScene` JSON exporters.
 
 ## Extended L-System Anatomy Symbols
 
@@ -17,36 +22,69 @@ In addition to standard ABOP 3D turtle commands (`F`, `f`, `+`, `-`, `&`, `^`, `
 
 | Symbol | Meaning |
 | :--- | :--- |
-| `@C(len, r0, r1)` | Draw a tapered chitinous segment from radius `r0` to `r1` |
-| `@J(r)` | Place a swollen articulated joint condyle at current position |
+| `@C(len, r0, r1)` | Draw a tapered chitinous capsule segment from radius `r0` to `r1` |
+| `@J(r)` | Place a swollen articulated joint condyle at the current position |
 | `@O(rx, ry, rz)` | Place an oriented carapace / cephalothorax / abdomen ellipsoid |
 | `@P(n, w, step, arch)` | Emit `n` overlapping shingled thoracic/abdominal armor tergite plates |
 | `@H(len, r, curve)` | Emit a curved serrated hooked mandible, fang, or tarsal sickle claw |
-| `@S(n, len, angle)` | Emit a whorl of `n` sensory spines / setae around the heading axis |
-| `@E(n, r, spread)` | Place a cluster of `n` obsidian ocelli (eyes) on the current surface |
+| `@S(n, len, angle[, r])` | Emit a radial whorl of `n` sharp sensory spines / setae around the heading axis |
+| `@E(n, r, spread)` | Place an eerie cluster of `n` glossy obsidian ocelli (eyes) |
+| `@T(n, r, spread)` | Carve a golden-angle cluster of `n` negative-SDF trypophobic dermal pores into the carapace |
+| `@W(span, thickness)` | Stretch a translucent fleshy web/tendon membrane across the current articulated joint |
 | `@M(mat_id)` | Switch material (`0=chitin`, `1=carapace`, `2=membrane`, `3=ocellus`, `4=claw`, `5=biolum`) |
-| `@K(phase, amp, axis)` | Tag downstream articulated limb with kinematic oscillation (`axis`: `0=pitch, 1=yaw, 2=roll`) |
+| `@K(phase, amp, axis)` | Bind downstream articulated limb to kinematic oscillation (`axis`: `0=pitch, 1=yaw, 2=roll`) |
+| `@G(group_id)` | Assign explicit limb group ID (for radial heptamorphoid symmetry & IK grounding) |
 
-## Quick Start
+Key grammar `#define` directives supported by the turtle include `turing_preset`, `turing_seed`, `smooth_k`, `chitin_rib_freq`, `chitin_rib_amp`, `plant_feet` (`0`/`1`), `auto_webbing` (`0`/`1`), `web_thickness`, `use_pipe_model`, and tropism parameters (`gravity`, `phototropism`, `substrate_attraction`).
+
+## 3D Gray-Scott Turing Dermis Presets
+
+| Preset | Description |
+| :--- | :--- |
+| `labyrinth_carapace` | Corrugated labyrinthine brain-coral carapace grooves |
+| `trypo_pores` | Clustered dermal pits and recessed sensory pores |
+| `venom_warning` | High-contrast aposematic bands and mottled chitin veins |
+| `leopard_chitin` | Spotted iridescent rosettes across dark exoskeleton |
+
+## Bundled Grammars (`grammars/`)
+
+- `heptamorphoid_stalker.l` — 7-fold chiral arachnid-reaction archetype
+- `heptamorphoid_reaper.l` — Armored 7-fold chiral apex predator
+- `heptamerous_weaver.l` — 7-fold arachnid-botanical canopy weaver with bifurcating spiny tarsi
+- `chitin_scolopendra.l` — Sinuous segmented exoskeletal horror with paired hyper-acute legs
+- `abyssal_ocellar_hydra.l` — Clustered-eye heptamerous predator with hooked curling tendrils
+- `lepidodendron.l` — Extinct Carboniferous mega-flora (ABOP botanical continuity)
+
+## Installation & Quick Start
 
 ```bash
+pip install -e ".[dev]"
+
 # List bundled bioform grammars
 python3 -m bioforms list
 
 # Inspect morphology & Arachnid-reaction metrics
 python3 -m bioforms inspect grammars/heptamorphoid_stalker.l --iter 3
 
-# Render a crisp SDF still image (with optional 3D Gray-Scott Turing dermis override)
-python3 -m bioforms render grammars/heptamorphoid_reaper.l --turing trypo_pores --out renders/reaper.png
+# Render a crisp SDF still image (with Turing dermis, lighting, and camera presets)
+python3 -m bioforms render grammars/heptamorphoid_reaper.l \
+  --turing trypo_pores --lighting predator_horror --camera stance \
+  --out renders/reaper.png
 
-# Render a kinematic skitter / metachronal animation (MP4)
-python3 -m bioforms animate grammars/heptamorphoid_reaper.l --mode skitter --frames 36 --out renders/reaper_skitter.mp4
+# Render a close-up predator portrait
+python3 -m bioforms render grammars/heptamorphoid_reaper.l \
+  --camera portrait --out renders/reaper_portrait.png
 
-# Evolutionarily breed diverse, high-Arachnid-Index alien bioform grammars
-python3 -m bioforms evolve --generations 10 --pop 18 --top 3 --render-top --out-dir evolved/
+# Render a kinematic skitter / metachronal / breathe animation (MP4)
+python3 -m bioforms animate grammars/heptamorphoid_reaper.l \
+  --mode skitter --frames 36 --out renders/reaper_skitter.mp4
 
-# Export watertight Marching Cubes OBJ + Cosmic Engine JSON interchange
-python3 -m bioforms export grammars/heptamorphoid_stalker.l --iter 3 --out renders/stalker.obj --scene-json renders/stalker.json
+# Evolutionarily breed diverse, high-Arachnid-Index alien bioform grammars across all 4 baupläne
+python3 -m bioforms evolve --generations 10 --pop 18 --top 4 --render-top --out-dir evolved/
+
+# Export watertight Marching Cubes OBJ/PLY + Cosmic Engine BioformScene JSON interchange
+python3 -m bioforms export grammars/heptamorphoid_stalker.l \
+  --iter 3 --out renders/stalker.obj --scene-json renders/stalker.json
 
 # Run test suite
 pytest -q
