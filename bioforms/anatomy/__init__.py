@@ -2,6 +2,7 @@
 
 from .primitives import (
     BioformScene,
+    DermalPore,
     Ellipsoid,
     JointNode,
     KinematicBinding,
@@ -15,6 +16,7 @@ from .primitives import (
     Ocellus,
     SCHEMA_VERSION,
     TaperedCapsule,
+    WebMembrane,
 )
 from .sdf import CompiledSDFScene, compile_sdf_scene, evaluate_sdf, extract_mesh
 from .kinematics import pose_scene

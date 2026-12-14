@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ren.add_argument("--no-ground", action="store_true")
     p_ren.add_argument("--pipe-model", action="store_true")
     p_ren.add_argument("--turing", choices=sorted(TURING_PRESETS.keys()), default=None, help="Override 3D Turing surface preset")
+    p_ren.add_argument("--lighting", choices=["predator_horror", "clinical"], default="predator_horror")
+    p_ren.add_argument("--camera", choices=["stance", "portrait", "top_silhouette"], default="stance")
     p_ren.add_argument("--out", required=True, help="Output PNG path")
 
     # animate
@@ -167,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
             elevation_deg=args.elevation,
             distance_scale=args.distance_scale,
             ground_plane=not args.no_ground,
+            lighting_preset=args.lighting,
+            camera_preset=args.camera,
         )
         img = render_bioform(scene, camera=cam)
         out = save_png(img, args.out)

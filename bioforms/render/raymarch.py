@@ -40,6 +40,8 @@ class CameraConfig:
     ground_plane: bool = True
     max_steps: int = 72
     hit_eps: float = 0.0025
+    lighting_preset: str = "predator_horror"  # "predator_horror" | "clinical"
+    camera_preset: str = "stance"             # "stance" | "portrait" | "top_silhouette"
 
 
 def _ray_aabb(
@@ -288,15 +290,31 @@ def render_bioform(
     radius = float(0.5 * np.linalg.norm(frame_bmax - frame_bmin))
     radius = max(radius, 0.5)
 
-    # Place camera on orbit sphere around bioform center
-    az = np.radians(cam.azimuth_deg)
-    el = np.radians(cam.elevation_deg)
-    dist = radius * cam.distance_scale
-    ro = center + dist * np.array([np.cos(el) * np.sin(az), np.sin(el), np.cos(el) * np.cos(az)], dtype=np.float64)
-    if cam.ground_plane:
-        ro[1] = max(ro[1], 0.25)
+    # Place camera according to camera_preset ("stance", "portrait", or "top_silhouette")
+    if cam.camera_preset == "portrait" and work_scene.ocelli:
+        eye_center = np.mean(np.array([o.pos for o in work_scene.ocelli]), axis=0)
+        body_center = work_scene.ellipsoids[0].pos if work_scene.ellipsoids else center
+        face_dir = eye_center - body_center
+        face_dir[1] *= 0.35
+        fn = float(np.linalg.norm(face_dir))
+        face_dir = face_dir / fn if fn > 1e-5 else np.array([0.0, 0.0, 1.0])
+        target = eye_center * 0.72 + body_center * 0.28
+        ro = target + face_dir * (radius * 0.92) + np.array([radius * 0.16, radius * 0.12, 0.0])
+        if cam.ground_plane:
+            ro[1] = max(ro[1], 0.28)
+    elif cam.camera_preset == "top_silhouette":
+        target = center.copy()
+        ro = center + np.array([0.05, radius * cam.distance_scale * 1.15, 0.08], dtype=np.float64)
+    else:
+        az = np.radians(cam.azimuth_deg)
+        el = np.radians(cam.elevation_deg)
+        dist = radius * cam.distance_scale
+        ro = center + dist * np.array([np.cos(el) * np.sin(az), np.sin(el), np.cos(el) * np.cos(az)], dtype=np.float64)
+        if cam.ground_plane:
+            ro[1] = max(ro[1], 0.25)
+        target = center.copy()
 
-    target = center.copy()
+    dist = float(np.linalg.norm(target - ro))
     fwd = target - ro
     fwd /= np.linalg.norm(fwd)
     world_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
@@ -319,13 +337,17 @@ def render_bioform(
     rd /= np.linalg.norm(rd, axis=1, keepdims=True)
     n_pix = rd.shape[0]
 
-    # Moody clinical studio backdrop gradient
+    # Backdrop & lighting tailored to preset
     bg_grad = np.clip(0.5 * (rd[:, 1] + 0.35), 0.0, 1.0)[:, None]
-    rgb = (1.0 - bg_grad) * np.array([0.025, 0.028, 0.038]) + bg_grad * np.array([0.08, 0.095, 0.125])
-
-    key_dir = np.array([0.55, 0.78, 0.35], dtype=np.float64)
+    if cam.lighting_preset == "predator_horror":
+        rgb = (1.0 - bg_grad) * np.array([0.012, 0.014, 0.022]) + bg_grad * np.array([0.048, 0.060, 0.088])
+        key_dir = np.array([0.62, 0.64, 0.45], dtype=np.float64)
+        rim_dir = np.array([-0.74, 0.38, -0.56], dtype=np.float64)
+    else:
+        rgb = (1.0 - bg_grad) * np.array([0.025, 0.028, 0.038]) + bg_grad * np.array([0.08, 0.095, 0.125])
+        key_dir = np.array([0.55, 0.78, 0.35], dtype=np.float64)
+        rim_dir = np.array([-0.68, 0.42, -0.60], dtype=np.float64)
     key_dir /= np.linalg.norm(key_dir)
-    rim_dir = np.array([-0.68, 0.42, -0.60], dtype=np.float64)
     rim_dir /= np.linalg.norm(rim_dir)
 
     # 1. Ground plane intersection (y = 0)
@@ -399,18 +421,36 @@ def render_bioform(
         b_view = -rd[b_pix]
         b_sh = _soft_shadow(bp + bn * 0.012, key_dir, sdf_scene, steps=16, k_soft=9.0)
         b_ao = _ambient_occlusion(bp, bn, sdf_scene)
-        rgb[b_pix] = _shade_materials(
-            bp,
-            bn,
-            b_view,
-            mat_bio[b_pix],
-            b_sh,
-            b_ao,
-            key_dir,
-            rim_dir,
-            turing_preset_name=work_scene.turing_preset,
-            turing_seed=work_scene.turing_seed,
-        )
+        # Subtle atmospheric depth fog in predator_horror mode
+        if cam.lighting_preset == "predator_horror":
+            fog = 1.0 - np.exp(-np.maximum(t_bio[b_pix] - dist * 0.65, 0.0) * 0.055)
+            fog_col = np.array([0.022, 0.028, 0.042])
+            bio_rgb = _shade_materials(
+                bp,
+                bn,
+                b_view,
+                mat_bio[b_pix],
+                b_sh,
+                b_ao,
+                key_dir,
+                rim_dir,
+                turing_preset_name=work_scene.turing_preset,
+                turing_seed=work_scene.turing_seed,
+            )
+            rgb[b_pix] = bio_rgb * (1.0 - fog[:, None]) + fog_col[None, :] * fog[:, None]
+        else:
+            rgb[b_pix] = _shade_materials(
+                bp,
+                bn,
+                b_view,
+                mat_bio[b_pix],
+                b_sh,
+                b_ao,
+                key_dir,
+                rim_dir,
+                turing_preset_name=work_scene.turing_preset,
+                turing_seed=work_scene.turing_seed,
+            )
 
     # ACES tone mapping + sRGB gamma
     rgb = _aces_tonemap(rgb)

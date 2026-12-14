@@ -18,7 +18,7 @@ try:
 except Exception:  # pragma: no cover
     _HAS_NUMBA = False
 
-from .primitives import BioformScene, MAT_CARAPACE, MAT_CHITIN
+from .primitives import BioformScene, MAT_CARAPACE, MAT_CHITIN, MAT_MEMBRANE
 
 
 @dataclass
@@ -58,6 +58,17 @@ class CompiledSDFScene:
     oc_pos: np.ndarray       # (No, 3)
     oc_r: np.ndarray         # (No,)
     oc_mat: np.ndarray       # (No,) int32
+
+    # Negative-SDF trypophobic dermal pores (smoothly subtracted from carapace)
+    pore_pos: np.ndarray     # (Np, 3)
+    pore_r: np.ndarray       # (Np,)
+
+    # Translucent webbed joint tendons / membranes (thin triangle SDFs)
+    mem_a: np.ndarray        # (Nm, 3)
+    mem_b: np.ndarray        # (Nm, 3)
+    mem_c: np.ndarray        # (Nm, 3)
+    mem_t: np.ndarray        # (Nm,)
+    mem_mat: np.ndarray      # (Nm,) int32
 
     smooth_k: float
     chitin_rib_freq: float
@@ -130,6 +141,26 @@ def compile_sdf_scene(scene: BioformScene) -> CompiledSDFScene:
         orad = np.zeros((0,), dtype=np.float64)
         omat = np.zeros((0,), dtype=np.int32)
 
+    if scene.pores:
+        ppos = np.array([p.pos for p in scene.pores], dtype=np.float64)
+        prad = np.array([p.radius for p in scene.pores], dtype=np.float64)
+    else:
+        ppos = np.zeros((0, 3), dtype=np.float64)
+        prad = np.zeros((0,), dtype=np.float64)
+
+    if scene.membranes:
+        ma = np.array([m.a for m in scene.membranes], dtype=np.float64)
+        mb = np.array([m.b for m in scene.membranes], dtype=np.float64)
+        mc = np.array([m.c for m in scene.membranes], dtype=np.float64)
+        mt = np.array([m.thickness for m in scene.membranes], dtype=np.float64)
+        mmat = np.array([m.material for m in scene.membranes], dtype=np.int32)
+    else:
+        ma = np.zeros((0, 3), dtype=np.float64)
+        mb = np.zeros((0, 3), dtype=np.float64)
+        mc = np.zeros((0, 3), dtype=np.float64)
+        mt = np.zeros((0,), dtype=np.float64)
+        mmat = np.zeros((0,), dtype=np.int32)
+
     bmin, bmax = scene.bounds()
     pad = max(scene.smooth_k * 2.0, 0.15)
     return CompiledSDFScene(
@@ -157,6 +188,13 @@ def compile_sdf_scene(scene: BioformScene) -> CompiledSDFScene:
         oc_pos=opos,
         oc_r=orad,
         oc_mat=omat,
+        pore_pos=ppos,
+        pore_r=prad,
+        mem_a=ma,
+        mem_b=mb,
+        mem_c=mc,
+        mem_t=mt,
+        mem_mat=mmat,
         smooth_k=float(scene.smooth_k),
         chitin_rib_freq=float(scene.chitin_rib_freq),
         chitin_rib_amp=float(scene.chitin_rib_amp),
@@ -221,6 +259,53 @@ def _sd_ellipsoid_batch(
 
 if _HAS_NUMBA:
 
+    @njit(fastmath=True, cache=True)
+    def _ud_triangle(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz):
+        bax = bx - ax; bay = by - ay; baz = bz - az
+        pax = px - ax; pay = py - ay; paz = pz - az
+        cbx = cx - bx; cby = cy - by; cbz = cz - bz
+        pbx = px - bx; pby = py - by; pbz = pz - bz
+        acx = ax - cx; acy = ay - cy; acz = az - cz
+        pcx = px - cx; pcy = py - cy; pcz = pz - cz
+        nx = bay * acz - baz * acy
+        ny = baz * acx - bax * acz
+        nz = bax * acy - bay * acx
+
+        # Edge plane signs
+        e1x = bay * nz - baz * ny; e1y = baz * nx - bax * nz; e1z = bax * ny - bay * nx
+        e2x = cby * nz - cbz * ny; e2y = cbz * nx - cbx * nz; e2z = cbx * ny - cby * nx
+        e3x = acy * nz - acz * ny; e3y = acz * nx - acx * nz; e3z = acx * ny - acy * nx
+
+        s = (
+            (1.0 if (e1x * pax + e1y * pay + e1z * paz) >= 0.0 else -1.0)
+            + (1.0 if (e2x * pbx + e2y * pby + e2z * pbz) >= 0.0 else -1.0)
+            + (1.0 if (e3x * pcx + e3y * pcy + e3z * pcz) >= 0.0 else -1.0)
+        )
+        if s < 2.0:
+            # Closest point on edges
+            t1 = (bax * pax + bay * pay + baz * paz) / (bax * bax + bay * bay + baz * baz + 1e-18)
+            t1 = 0.0 if t1 < 0.0 else (1.0 if t1 > 1.0 else t1)
+            d1x = bax * t1 - pax; d1y = bay * t1 - pay; d1z = baz * t1 - paz
+            d1 = d1x * d1x + d1y * d1y + d1z * d1z
+
+            t2 = (cbx * pbx + cby * pby + cbz * pbz) / (cbx * cbx + cby * cby + cbz * cbz + 1e-18)
+            t2 = 0.0 if t2 < 0.0 else (1.0 if t2 > 1.0 else t2)
+            d2x = cbx * t2 - pbx; d2y = cby * t2 - pby; d2z = cbz * t2 - pbz
+            d2 = d2x * d2x + d2y * d2y + d2z * d2z
+
+            t3 = (acx * pcx + acy * pcy + acz * pcz) / (acx * acx + acy * acy + acz * acz + 1e-18)
+            t3 = 0.0 if t3 < 0.0 else (1.0 if t3 > 1.0 else t3)
+            d3x = acx * t3 - pcx; d3y = acy * t3 - pcy; d3z = acz * t3 - pcz
+            d3 = d3x * d3x + d3y * d3y + d3z * d3z
+
+            dm = d1 if d1 < d2 else d2
+            if d3 < dm:
+                dm = d3
+            return math.sqrt(dm + 1e-18)
+        else:
+            nd = nx * pax + ny * pay + nz * paz
+            return math.sqrt((nd * nd) / (nx * nx + ny * ny + nz * nz + 1e-18) + 1e-18)
+
     @njit(parallel=True, fastmath=True, cache=True)
     def _eval_sdf_numba(
         pts,
@@ -229,6 +314,8 @@ if _HAS_NUMBA:
         ell_pos, ell_rad, ell_inv, ell_mat,
         jnt_pos, jnt_r, jnt_mat,
         oc_pos, oc_r, oc_mat,
+        pore_pos, pore_r,
+        mem_a, mem_b, mem_c, mem_t, mem_mat,
         smooth_k, rib_freq, rib_amp,
     ):
         n_pts = pts.shape[0]
@@ -237,6 +324,8 @@ if _HAS_NUMBA:
         n_jnt = jnt_pos.shape[0]
         n_sp = sp_a.shape[0]
         n_oc = oc_pos.shape[0]
+        n_pore = pore_pos.shape[0]
+        n_mem = mem_a.shape[0]
 
         out_d = np.empty(n_pts, dtype=np.float64)
         out_m = np.empty(n_pts, dtype=np.int32)
@@ -244,6 +333,8 @@ if _HAS_NUMBA:
         k_ell = smooth_k * 1.4
         k_lim = smooth_k * 0.45
         k_jnt = smooth_k * 0.6
+        k_mem = smooth_k * 0.55
+        k_pore = 0.024
 
         for i in prange(n_pts):
             px = pts[i, 0]
@@ -368,6 +459,45 @@ if _HAS_NUMBA:
                         d_body = d_jmin
                         m_body = m_jmin
 
+            # 3b. Translucent webbed joint membranes (smooth union)
+            for j in range(n_mem):
+                dm = _ud_triangle(
+                    px, py, pz,
+                    mem_a[j, 0], mem_a[j, 1], mem_a[j, 2],
+                    mem_b[j, 0], mem_b[j, 1], mem_b[j, 2],
+                    mem_c[j, 0], mem_c[j, 1], mem_c[j, 2],
+                ) - mem_t[j]
+                if k_mem > 1e-9:
+                    h = 0.5 + 0.5 * (dm - d_body) / k_mem
+                    if h < 0.0:
+                        h = 0.0
+                    elif h > 1.0:
+                        h = 1.0
+                    d_body = dm * (1.0 - h) + d_body * h - k_mem * h * (1.0 - h)
+                    if (1.0 - h) > 0.55:
+                        m_body = mem_mat[j]
+                else:
+                    if dm < d_body:
+                        d_body = dm
+                        m_body = mem_mat[j]
+
+            # 3c. Negative-SDF trypophobic dermal pores (smooth subtraction from carapace)
+            for j in range(n_pore):
+                dx = px - pore_pos[j, 0]
+                dy = py - pore_pos[j, 1]
+                dz = pz - pore_pos[j, 2]
+                dp = math.sqrt(dx * dx + dy * dy + dz * dz + 1e-18) - pore_r[j]
+                # Smooth subtraction: smax(d_body, -dp, k_pore)
+                h = 0.5 - 0.5 * (d_body + dp) / k_pore
+                if h < 0.0:
+                    h = 0.0
+                elif h > 1.0:
+                    h = 1.0
+                d_sub = d_body * (1.0 - h) + (-dp) * h + k_pore * h * (1.0 - h)
+                if d_sub > d_body + 1e-4 and (-dp) > d_body - 0.015:
+                    m_body = 2  # MAT_MEMBRANE recessed cavity interior
+                d_body = d_sub
+
             # 4. Crisp spines / setae (hard union)
             for j in range(n_sp):
                 pax = px - sp_a[j, 0]
@@ -420,6 +550,8 @@ def evaluate_sdf(
             compiled.ell_pos, compiled.ell_radii, compiled.ell_inv_basis, compiled.ell_mat,
             compiled.jnt_pos, compiled.jnt_r, compiled.jnt_mat,
             compiled.oc_pos, compiled.oc_r, compiled.oc_mat,
+            compiled.pore_pos, compiled.pore_r,
+            compiled.mem_a, compiled.mem_b, compiled.mem_c, compiled.mem_t, compiled.mem_mat,
             compiled.smooth_k, compiled.chitin_rib_freq, compiled.chitin_rib_amp,
         )
     n_pts = pts.shape[0]

@@ -8,17 +8,21 @@ import numpy as np
 from .symbol import LSystemContext, Symbol
 from ..anatomy.primitives import (
     BioformScene,
+    DermalPore,
     Ellipsoid,
     JointNode,
     KinematicBinding,
     MAT_CHITIN,
     MAT_CLAW,
+    MAT_MEMBRANE,
     MAT_OCELLUS,
     Ocellus,
     TaperedCapsule,
+    WebMembrane,
 )
 from ..biosim.tropism import TropismConfig, apply_tropism_to_heading
 from ..biosim.metabolism import apply_pipe_model
+from ..biosim.ik import plant_feet_to_substrate
 
 
 def _rot_matrix(axis: np.ndarray, angle_rad: float) -> np.ndarray:
@@ -52,6 +56,7 @@ class TurtleState:
     limb_group: int = 0
     parent_seg_id: Optional[int] = None
     last_heading: Optional[np.ndarray] = None
+    last_start: Optional[np.ndarray] = None
     kinematics: List[KinematicBinding] = field(default_factory=list)
 
     def copy(self) -> "TurtleState":
@@ -66,6 +71,7 @@ class TurtleState:
             limb_group=self.limb_group,
             parent_seg_id=self.parent_seg_id,
             last_heading=None if self.last_heading is None else self.last_heading.copy(),
+            last_start=None if self.last_start is None else self.last_start.copy(),
             kinematics=[k.copy() for k in self.kinematics],
         )
 
@@ -118,6 +124,9 @@ class BioformTurtle:
         pipe_exp = 2.0
         turing_preset = "labyrinth_carapace"
         turing_seed = 7
+        auto_webbing = False
+        web_thickness = 0.016
+        plant_feet = False
 
         if context is not None:
             angle = float(context.get("angle", angle))
@@ -129,6 +138,9 @@ class BioformTurtle:
             pipe_exp = float(context.get("pipe_exponent", pipe_exp))
             turing_preset = str(context.get("turing_preset", turing_preset))
             turing_seed = int(float(context.get("turing_seed", turing_seed)))
+            auto_webbing = bool(int(float(context.get("auto_webbing", 0))))
+            web_thickness = float(context.get("web_thickness", web_thickness))
+            plant_feet = bool(int(float(context.get("plant_feet", 0))))
             if tropism is None:
                 grav = float(context.get("gravity", 0.0))
                 photo = float(context.get("phototropism", 0.0))
@@ -214,6 +226,20 @@ class BioformTurtle:
                             kinematics=[k.copy() for k in state.kinematics],
                         )
                     )
+                if auto_webbing and bend_deg >= 52.0 and state.last_start is not None:
+                    a_pt = start + (state.last_start - start) * 0.34
+                    c_pt = start + (end - start) * 0.34
+                    scene.membranes.append(
+                        WebMembrane(
+                            a=a_pt,
+                            b=start.copy(),
+                            c=c_pt,
+                            thickness=web_thickness,
+                            material=MAT_MEMBRANE,
+                            limb_group=state.limb_group,
+                            kinematics=[k.copy() for k in state.kinematics],
+                        )
+                    )
 
             seg = TaperedCapsule(
                 seg_id=next_seg_id,
@@ -230,6 +256,7 @@ class BioformTurtle:
             )
             scene.capsules.append(seg)
             if not is_spine:
+                state.last_start = start.copy()
                 state.position = end
                 state.parent_seg_id = next_seg_id
                 state.last_heading = state.heading.copy()
@@ -484,6 +511,53 @@ class BioformTurtle:
                         )
                     )
 
+            elif ch == "@T":
+                # Negative-SDF trypophobic dermal pore cluster carved into carapace
+                # @T(count, pore_radius, spread)
+                n_pores = max(int(round(p[0])) if len(p) >= 1 else 9, 1)
+                p_rad = float(p[1]) if len(p) >= 2 else 0.065
+                p_spread = float(p[2]) if len(p) >= 3 else p_rad * 3.8
+                golden = 2.399963229728653  # golden angle phyllotaxis cluster
+                for k in range(n_pores):
+                    r_frac = np.sqrt((k + 0.5) / n_pores)
+                    az = k * golden
+                    offset = (
+                        np.cos(az) * state.left * (p_spread * r_frac)
+                        + np.sin(az) * state.up * (p_spread * r_frac * 0.85)
+                        + state.heading * (p_rad * 0.35 * (1.0 - r_frac))
+                    )
+                    rk = p_rad * (0.68 + 0.42 * (1.0 - 0.5 * r_frac))
+                    scene.pores.append(
+                        DermalPore(
+                            pos=state.position + offset,
+                            radius=rk,
+                            limb_group=state.limb_group,
+                            kinematics=[kb.copy() for kb in state.kinematics],
+                        )
+                    )
+
+            elif ch == "@W":
+                # Explicit translucent fleshy web/tendon stretched across current joint
+                # @W(span, thickness)
+                span = float(p[0]) if len(p) >= 1 else 0.42
+                thick = float(p[1]) if len(p) >= 2 else web_thickness
+                if state.last_start is not None:
+                    prev_dir = state.last_start - state.position
+                    pn = float(np.linalg.norm(prev_dir))
+                    if pn > 1e-5:
+                        prev_dir /= pn
+                        scene.membranes.append(
+                            WebMembrane(
+                                a=state.position + prev_dir * span,
+                                b=state.position.copy(),
+                                c=state.position + state.heading * span,
+                                thickness=thick,
+                                material=MAT_MEMBRANE,
+                                limb_group=state.limb_group,
+                                kinematics=[kb.copy() for kb in state.kinematics],
+                            )
+                        )
+
             elif ch == "@K":
                 phase = float(p[0]) if len(p) >= 1 else 0.0
                 amp = float(p[1]) if len(p) >= 2 else 14.0
@@ -516,5 +590,8 @@ class BioformTurtle:
 
         if use_pipe_model:
             apply_pipe_model(scene, exponent=pipe_exp, blend=pipe_blend)
+
+        if plant_feet:
+            plant_feet_to_substrate(scene, substrate_y=0.0)
 
         return scene

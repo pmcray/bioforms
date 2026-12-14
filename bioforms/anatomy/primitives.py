@@ -263,6 +263,88 @@ class Ocellus:
 
 
 @dataclass
+class DermalPore:
+    """Negative-SDF recessed cavity / trypophobic sensory pore carved into carapace."""
+
+    pos: np.ndarray
+    radius: float
+    limb_group: int = 0
+    kinematics: List[KinematicBinding] = field(default_factory=list)
+
+    def copy(self) -> "DermalPore":
+        return DermalPore(
+            pos=self.pos.copy(),
+            radius=float(self.radius),
+            limb_group=self.limb_group,
+            kinematics=[k.copy() for k in self.kinematics],
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "pos": self.pos.tolist(),
+            "radius": float(self.radius),
+            "limb_group": int(self.limb_group),
+            "kinematics": [k.to_dict() for k in self.kinematics],
+        }
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "DermalPore":
+        return cls(
+            pos=np.array(d["pos"], dtype=np.float64),
+            radius=float(d["radius"]),
+            limb_group=int(d.get("limb_group", 0)),
+            kinematics=[KinematicBinding.from_dict(k) for k in d.get("kinematics", [])],
+        )
+
+
+@dataclass
+class WebMembrane:
+    """Thin translucent fleshy tendon/web stretched across an acute limb joint."""
+
+    a: np.ndarray
+    b: np.ndarray
+    c: np.ndarray
+    thickness: float = 0.018
+    material: int = MAT_MEMBRANE
+    limb_group: int = 0
+    kinematics: List[KinematicBinding] = field(default_factory=list)
+
+    def copy(self) -> "WebMembrane":
+        return WebMembrane(
+            a=self.a.copy(),
+            b=self.b.copy(),
+            c=self.c.copy(),
+            thickness=float(self.thickness),
+            material=self.material,
+            limb_group=self.limb_group,
+            kinematics=[k.copy() for k in self.kinematics],
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "a": self.a.tolist(),
+            "b": self.b.tolist(),
+            "c": self.c.tolist(),
+            "thickness": float(self.thickness),
+            "material": int(self.material),
+            "limb_group": int(self.limb_group),
+            "kinematics": [k.to_dict() for k in self.kinematics],
+        }
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "WebMembrane":
+        return cls(
+            a=np.array(d["a"], dtype=np.float64),
+            b=np.array(d["b"], dtype=np.float64),
+            c=np.array(d["c"], dtype=np.float64),
+            thickness=float(d.get("thickness", 0.018)),
+            material=int(d.get("material", MAT_MEMBRANE)),
+            limb_group=int(d.get("limb_group", 0)),
+            kinematics=[KinematicBinding.from_dict(k) for k in d.get("kinematics", [])],
+        )
+
+
+@dataclass
 class BioformScene:
     """Complete articulated 3D representation of a generated bioform."""
 
@@ -271,6 +353,8 @@ class BioformScene:
     ellipsoids: List[Ellipsoid] = field(default_factory=list)
     joints: List[JointNode] = field(default_factory=list)
     ocelli: List[Ocellus] = field(default_factory=list)
+    pores: List[DermalPore] = field(default_factory=list)
+    membranes: List[WebMembrane] = field(default_factory=list)
     polygons: List[List[List[float]]] = field(default_factory=list)
     smooth_k: float = 0.08
     chitin_rib_freq: float = 18.0
@@ -286,6 +370,8 @@ class BioformScene:
             ellipsoids=[e.copy() for e in self.ellipsoids],
             joints=[j.copy() for j in self.joints],
             ocelli=[o.copy() for o in self.ocelli],
+            pores=[p.copy() for p in self.pores],
+            membranes=[m.copy() for m in self.membranes],
             polygons=[[list(pt) for pt in poly] for poly in self.polygons],
             smooth_k=self.smooth_k,
             chitin_rib_freq=self.chitin_rib_freq,
@@ -314,6 +400,10 @@ class BioformScene:
         for o in self.ocelli:
             mins.append(o.pos - o.radius)
             maxs.append(o.pos + o.radius)
+        for m in self.membranes:
+            pts = np.vstack([m.a, m.b, m.c])
+            mins.append(np.min(pts, axis=0) - m.thickness)
+            maxs.append(np.max(pts, axis=0) + m.thickness)
 
         if not mins:
             return np.array([-1.0, -1.0, -1.0]), np.array([1.0, 1.0, 1.0])
@@ -344,6 +434,16 @@ class BioformScene:
             o.pos += shift
             for k in o.kinematics:
                 k.pivot_pos += shift
+        for p in self.pores:
+            p.pos += shift
+            for k in p.kinematics:
+                k.pivot_pos += shift
+        for m in self.membranes:
+            m.a += shift
+            m.b += shift
+            m.c += shift
+            for k in m.kinematics:
+                k.pivot_pos += shift
         return dy
 
     def to_dict(self) -> Dict[str, Any]:
@@ -360,6 +460,8 @@ class BioformScene:
             "ellipsoids": [e.to_dict() for e in self.ellipsoids],
             "joints": [j.to_dict() for j in self.joints],
             "ocelli": [o.to_dict() for o in self.ocelli],
+            "pores": [p.to_dict() for p in self.pores],
+            "membranes": [m.to_dict() for m in self.membranes],
             "polygons": self.polygons,
         }
 
@@ -377,6 +479,8 @@ class BioformScene:
             ellipsoids=[Ellipsoid.from_dict(e) for e in d.get("ellipsoids", [])],
             joints=[JointNode.from_dict(j) for j in d.get("joints", [])],
             ocelli=[Ocellus.from_dict(o) for o in d.get("ocelli", [])],
+            pores=[DermalPore.from_dict(p) for p in d.get("pores", [])],
+            membranes=[WebMembrane.from_dict(m) for m in d.get("membranes", [])],
             polygons=d.get("polygons", []),
         )
 

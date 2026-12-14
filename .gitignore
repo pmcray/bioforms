@@ -11,5 +11,7 @@ build/
 renders/*.png
 renders/*.mp4
 renders/*.json
+renders/overnight_bestiary/
 !renders/.gitkeep
 evolved/
+evolved_overnight/

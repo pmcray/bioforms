@@ -1,17 +1,29 @@
-"""Deterministic evolutionary breeder for high-Arachnid-Index alien heptamorphoids."""
+"""Deterministic & critic-driven evolutionary breeder for exotic alien bioforms.
+
+Supports both:
+1. Fast batch evolution (``evolve_bioforms``) driven by morphology or a ``HorrorCritic``.
+2. Step-by-step visual contact-sheet campaign (``EvolutionCampaign``) where each
+   generation renders a labeled contact sheet, a multimodal critic/agent visually
+   selects the most horrifying parents & vetoes artifacts, and the next generation
+   is bred from those selections with bauplan diversity preservation.
+"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from ..lsystem import LSystemRewriter, parse_lsystem
 from ..lsystem.turtle import BioformTurtle
 from ..anatomy.metrics import MorphologyReport, analyze_bioform
 from ..anatomy.primitives import BioformScene
-from .genome import BioformGenome
+from ..critic.base import HorrorCritic, HorrorScore
+from ..critic.contact_sheet import SelectionDecision, render_contact_sheet, save_selection_decision
+from ..critic.silhouette import SilhouetteHorrorCritic
+from ..render.raymarch import CameraConfig, render_bioform
+from .genome import BAUPLANS, BioformGenome
 
 
 @dataclass
@@ -21,6 +33,7 @@ class EvolvedSpecimen:
     genome: BioformGenome
     report: MorphologyReport
     fitness: float
+    horror_score: Optional[HorrorScore] = None
 
 
 def compile_genome_to_scene(genome: BioformGenome, name: str = "evolved", seed: int = 42) -> BioformScene:
@@ -37,18 +50,41 @@ def evaluate_genome(
     generation: int = 0,
     seed: int = 42,
     prefer_heptamerous: bool = True,
+    critic: Optional[HorrorCritic] = None,
+    render_for_critic: bool = False,
+    thumb_size: int = 160,
 ) -> EvolvedSpecimen:
-    """Compile genome -> L-system -> 3D BioformScene and score its alien/arachnid fitness."""
+    """Compile genome -> L-system -> 3D BioformScene and score its alien/horror fitness."""
     scene = compile_genome_to_scene(genome, name=lineage_id, seed=seed)
     report = analyze_bioform(scene)
 
-    # Geometric sanity check: reward well-proportioned footprints, penalize collapsed or exploded forms
+    if critic is not None:
+        img = None
+        if render_for_critic:
+            cam = CameraConfig(
+                width=thumb_size,
+                height=thumb_size,
+                azimuth_deg=30.0,
+                elevation_deg=24.0,
+                max_steps=56,
+                lighting_preset="predator_horror",
+            )
+            img = render_bioform(scene, camera=cam)
+        h_score = critic.score(scene, image=img, report=report)
+        return EvolvedSpecimen(
+            lineage_id=lineage_id,
+            generation=generation,
+            genome=genome,
+            report=report,
+            fitness=h_score.total,
+            horror_score=h_score,
+        )
+
+    # Fast morphology-only fallback fitness
     bmin, bmax = scene.bounds()
-    ext = bmax - bmin
-    span = float(np.max(ext))
+    span = float(np.max(bmax - bmin))
     sanity = 1.0 if 2.0 <= span <= 14.0 else max(0.2, 1.0 - abs(span - 7.0) * 0.08)
 
-    # Chiral predatory richness: segmented plates + raptorial asymmetry + ocelli clusters + setae
     plate_score = min(genome.abdomen_plates / 6.0, 1.0)
     raptorial_bonus = 1.0 if genome.raptorial_leg >= 0 else 0.45
     chiral_bonus = float(np.clip(genome.chiral_twist_deg / 12.0, 0.2, 1.0))
@@ -78,9 +114,9 @@ def evaluate_genome(
 def _select_diverse_elites(
     candidates: List[EvolvedSpecimen],
     top_k: int,
-    min_dist: float = 0.48,
+    min_dist: float = 0.55,
 ) -> List[EvolvedSpecimen]:
-    """Greedily pick highest-fitness specimens while enforcing morphological diversity."""
+    """Greedily pick highest-fitness specimens while enforcing morphological & bauplan diversity."""
     ranked = sorted(candidates, key=lambda s: s.fitness, reverse=True)
     selected: List[EvolvedSpecimen] = []
     sel_vecs: List[np.ndarray] = []
@@ -93,7 +129,6 @@ def _select_diverse_elites(
             selected.append(spec)
             sel_vecs.append(v)
 
-    # Backfill if strict diversity threshold left fewer than top_k
     if len(selected) < top_k:
         used_ids = {s.lineage_id for s in selected}
         for spec in ranked:
@@ -112,10 +147,15 @@ def evolve_bioforms(
     elite_count: int = 4,
     seed: int = 42,
     prefer_heptamerous: bool = True,
+    critic: Optional[HorrorCritic] = None,
+    render_for_critic: bool = False,
 ) -> Tuple[List[EvolvedSpecimen], List[Dict[str, float]]]:
-    """Run deterministic evolutionary search for diverse, high-Arachnid-Index alien bioforms."""
+    """Run deterministic evolutionary search for diverse, horrifying alien bioforms."""
     rng = np.random.default_rng(seed)
-    population = [BioformGenome.random(rng, prefer_heptamerous=prefer_heptamerous) for _ in range(pop_size)]
+    population = [
+        BioformGenome.random(rng, prefer_heptamerous=prefer_heptamerous, bauplan=BAUPLANS[i % len(BAUPLANS)])
+        for i in range(pop_size)
+    ]
 
     archive: List[EvolvedSpecimen] = []
     history: List[Dict[str, float]] = []
@@ -128,6 +168,8 @@ def evolve_bioforms(
                 generation=gen,
                 seed=seed + gen * 100 + idx,
                 prefer_heptamerous=prefer_heptamerous,
+                critic=critic,
+                render_for_critic=render_for_critic,
             )
             for idx, g in enumerate(population)
         ]
@@ -148,13 +190,11 @@ def evolve_bioforms(
         if gen == generations - 1:
             break
 
-        # Breed next generation: preserve diverse elites + crossover/mutate tournament winners
-        parents = _select_diverse_elites(evaluated, top_k=max(elite_count, 2), min_dist=0.35)
+        parents = _select_diverse_elites(evaluated, top_k=max(elite_count, 2), min_dist=0.45)
         next_pop: List[BioformGenome] = [p.genome for p in parents[:elite_count]]
 
         while len(next_pop) < pop_size:
             if rng.random() < 0.15:
-                # Fresh immigrant prevents premature convergence
                 next_pop.append(BioformGenome.random(rng, prefer_heptamerous=prefer_heptamerous))
             else:
                 pa = evaluated[int(rng.integers(0, max(pop_size // 2, 2)))].genome
@@ -164,7 +204,7 @@ def evolve_bioforms(
 
         population = next_pop
 
-    elites = _select_diverse_elites(archive, top_k=elite_count, min_dist=0.52)
+    elites = _select_diverse_elites(archive, top_k=elite_count, min_dist=0.60)
     return elites, history
 
 
@@ -190,11 +230,186 @@ def save_evolved_elites(
                 "lineage_id": spec.lineage_id,
                 "generation": spec.generation,
                 "fitness": spec.fitness,
+                "bauplan": spec.genome.bauplan,
                 "grammar_file": str(g_path),
                 "report": spec.report.to_dict(),
+                "horror_score": spec.horror_score.to_dict() if spec.horror_score else None,
                 "genome": spec.genome.to_dict(),
             }
         )
 
     (out / "evolution_log.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return saved_grammars
+
+
+class EvolutionCampaign:
+    """Persistent, resumable, contact-sheet-driven evolutionary breeding campaign.
+
+    Workflow per generation:
+    1. ``render_generation(gen)`` compiles all candidates, renders horror thumbnails,
+       runs Tier-1 ``SilhouetteHorrorCritic``, saves metadata, and writes
+       ``gen_XX_sheet.png``.
+    2. A human or multimodal agent visually inspects ``gen_XX_sheet.png`` and calls
+       ``apply_selection_and_breed(gen, SelectionDecision(...))`` to select the
+       most horrifying parents, veto artifacts, and breed generation ``gen + 1``.
+    """
+
+    def __init__(
+        self,
+        campaign_dir: str | Path,
+        pop_size: int = 12,
+        seed: int = 2026,
+        thumb_size: int = 192,
+        critic: Optional[HorrorCritic] = None,
+    ) -> None:
+        self.dir = Path(campaign_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.pop_size = int(pop_size)
+        self.seed = int(seed)
+        self.thumb_size = int(thumb_size)
+        self.critic = critic or SilhouetteHorrorCritic()
+
+    def _gen_dir(self, gen: int) -> Path:
+        d = self.dir / f"gen_{gen:02d}"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def initialize_gen0(self) -> List[BioformGenome]:
+        rng = np.random.default_rng(self.seed)
+        # Balanced initial seeding across all 4 alien baupläne
+        pop = [
+            BioformGenome.random(rng, prefer_heptamerous=True, bauplan=BAUPLANS[i % len(BAUPLANS)])
+            for i in range(self.pop_size)
+        ]
+        self._save_population(0, pop)
+        return pop
+
+    def _save_population(self, gen: int, pop: List[BioformGenome]) -> None:
+        gdir = self._gen_dir(gen)
+        (gdir / "population.json").write_text(
+            json.dumps([g.to_dict() for g in pop], indent=2),
+            encoding="utf-8",
+        )
+
+    def load_population(self, gen: int) -> List[BioformGenome]:
+        p_file = self._gen_dir(gen) / "population.json"
+        if not p_file.exists():
+            if gen == 0:
+                return self.initialize_gen0()
+            raise FileNotFoundError(f"Population for generation {gen} not found at {p_file}")
+        raw = json.loads(p_file.read_text(encoding="utf-8"))
+        return [BioformGenome.from_dict(item) for item in raw]
+
+    def render_generation(self, gen: int) -> Tuple[Path, List[EvolvedSpecimen]]:
+        """Compile, render thumbnails, Tier-1 score, and emit ``gen_XX_sheet.png``."""
+        pop = self.load_population(gen)
+        gdir = self._gen_dir(gen)
+        specs: List[EvolvedSpecimen] = []
+        sheet_items = []
+
+        cam = CameraConfig(
+            width=self.thumb_size,
+            height=self.thumb_size,
+            azimuth_deg=30.0,
+            elevation_deg=24.0,
+            max_steps=56,
+            lighting_preset="predator_horror",
+        )
+
+        for idx, genome in enumerate(pop):
+            lid = f"G{gen:02d}_{idx:02d}"
+            l_text = genome.to_lsystem(name=lid)
+            (gdir / f"{lid}.l").write_text(l_text, encoding="utf-8")
+
+            scene = compile_genome_to_scene(genome, name=lid, seed=self.seed + gen * 100 + idx)
+            report = analyze_bioform(scene)
+            img = render_bioform(scene, camera=cam)
+            h_score = self.critic.score(scene, image=img, report=report)
+
+            spec = EvolvedSpecimen(
+                lineage_id=lid,
+                generation=gen,
+                genome=genome,
+                report=report,
+                fitness=h_score.total,
+                horror_score=h_score,
+            )
+            specs.append(spec)
+            subtitle = f"{genome.bauplan[:8]} H={h_score.total:.2f} A={report.arachnid_index:.2f} {genome.turing_preset[:7]}"
+            sheet_items.append((lid, img, subtitle))
+
+        # Highlight top 4 Tier-1 candidates in the contact sheet header/border
+        top_t1 = [s.lineage_id for s in sorted(specs, key=lambda x: x.fitness, reverse=True)[:4]]
+        sheet_path = self.dir / f"gen_{gen:02d}_sheet.png"
+        render_contact_sheet(
+            sheet_items,
+            sheet_path,
+            cols=4,
+            title=f"Generation {gen:02d} — {self.pop_size} Candidates (Tier-1 Top 4 highlighted)",
+            highlight_ids=top_t1,
+        )
+
+        # Persist full generation telemetry
+        (gdir / "metrics.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "lineage_id": s.lineage_id,
+                        "generation": s.generation,
+                        "fitness": s.fitness,
+                        "bauplan": s.genome.bauplan,
+                        "turing_preset": s.genome.turing_preset,
+                        "report": s.report.to_dict(),
+                        "horror_score": s.horror_score.to_dict() if s.horror_score else None,
+                    }
+                    for s in specs
+                ],
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        return sheet_path, specs
+
+    def apply_selection_and_breed(
+        self,
+        gen: int,
+        decision: SelectionDecision,
+        mutation_rate: float = 0.36,
+        mutation_strength: float = 0.22,
+    ) -> List[BioformGenome]:
+        """Record the visual critic's selection and breed generation ``gen + 1``."""
+        pop = self.load_population(gen)
+        id_to_genome = {f"G{gen:02d}_{idx:02d}": g for idx, g in enumerate(pop)}
+
+        save_selection_decision(decision, self._gen_dir(gen) / "review.json")
+
+        selected_genomes = [id_to_genome[sid] for sid in decision.selected_ids if sid in id_to_genome]
+        if not selected_genomes:
+            raise ValueError("SelectionDecision must name at least one valid lineage_id from this generation.")
+
+        rng = np.random.default_rng(self.seed + (gen + 1) * 7919)
+        next_pop: List[BioformGenome] = []
+
+        # 1. Elitism: carry top 2 visually selected parents directly so horror quality never regresses
+        for g in selected_genomes[: min(2, len(selected_genomes))]:
+            next_pop.append(g)
+
+        # 2. Mutated clones of all visually selected parents (fine-tuning terrifying traits)
+        for g in selected_genomes:
+            if len(next_pop) < self.pop_size:
+                next_pop.append(g.mutate(rng, rate=mutation_rate * 0.85, strength=mutation_strength * 0.85))
+
+        # 3. Cross-bred & mutated hybrids from selected parents + 1-2 fresh wildcard immigrants
+        wildcards = 1 if self.pop_size >= 8 else 0
+        while len(next_pop) < self.pop_size - wildcards:
+            pa = selected_genomes[int(rng.integers(0, len(selected_genomes)))]
+            pb = selected_genomes[int(rng.integers(0, len(selected_genomes)))]
+            child = BioformGenome.crossover(pa, pb, rng).mutate(rng, rate=mutation_rate, strength=mutation_strength)
+            next_pop.append(child)
+
+        while len(next_pop) < self.pop_size:
+            bp = BAUPLANS[int(rng.integers(0, len(BAUPLANS)))]
+            next_pop.append(BioformGenome.random(rng, prefer_heptamerous=True, bauplan=bp))
+
+        self._save_population(gen + 1, next_pop)
+        return next_pop

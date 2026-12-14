@@ -113,4 +113,20 @@ def pose_scene(scene: BioformScene, t: float, mode: str = "metachronal") -> Biof
         else:
             oc.pos[1] += heave
 
+    for pore in posed.pores:
+        if pore.kinematics:
+            pore.pos = _apply_chain_point(pore.pos, pore.kinematics, t, mode)
+        else:
+            pore.pos[1] += heave
+
+    for mem in posed.membranes:
+        if mem.kinematics:
+            mem.a = _apply_chain_point(mem.a, mem.kinematics, t, mode)
+            mem.b = _apply_chain_point(mem.b, mem.kinematics, t, mode)
+            mem.c = _apply_chain_point(mem.c, mem.kinematics, t, mode)
+        else:
+            mem.a[1] += heave
+            mem.b[1] += heave
+            mem.c[1] += heave
+
     return posed
