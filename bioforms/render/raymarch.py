@@ -42,6 +42,7 @@ class CameraConfig:
     hit_eps: float = 0.0025
     lighting_preset: str = "predator_horror"  # "predator_horror" | "clinical"
     camera_preset: str = "stance"             # "stance" | "portrait" | "top_silhouette"
+    backend: str = "auto"                     # "auto" | "torch" | "numpy"
 
 
 def _ray_aabb(
@@ -279,6 +280,29 @@ def render_bioform(
 ) -> np.ndarray:
     """Render a ``BioformScene`` into an ``(H, W, 3)`` uint8 RGB image."""
     cam = camera or CameraConfig()
+
+    if cam.backend == "torch":
+        from .torch_raymarch import render_bioform_torch
+
+        return render_bioform_torch(
+            scene,
+            camera=cam,
+            compiled=compiled,
+            ground_scene=ground_scene,
+            fixed_frame_bounds=fixed_frame_bounds,
+        )
+    if cam.backend == "auto":
+        from .torch_raymarch import render_bioform_torch, torch_cuda_available
+
+        if torch_cuda_available():
+            return render_bioform_torch(
+                scene,
+                camera=cam,
+                compiled=compiled,
+                ground_scene=ground_scene,
+                fixed_frame_bounds=fixed_frame_bounds,
+            )
+
     work_scene = scene.copy()
     if ground_scene and cam.ground_plane:
         work_scene.ground_to_y0()
@@ -546,6 +570,9 @@ def render_animation_mp4(
             ground_plane=base_cam.ground_plane,
             max_steps=base_cam.max_steps,
             hit_eps=base_cam.hit_eps,
+            lighting_preset=base_cam.lighting_preset,
+            camera_preset=base_cam.camera_preset,
+            backend=base_cam.backend,
         )
         rendered_frames.append(
             render_bioform(posed, camera=cam_i, ground_scene=False, fixed_frame_bounds=fixed_bounds)

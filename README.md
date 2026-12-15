@@ -9,12 +9,12 @@ Split cleanly from `cosmic_engine` so alien morphology development can move rapi
 - **`bioforms.lsystem`** — Parametric, stochastic, conditional, and **branch-aware context-sensitive** (ABOP §1.6.3) L-system parser and rewriter with seeded deterministic RNG, nested expression evaluation, and an extended exotic-anatomy 3D turtle.
 - **`bioforms.biosim`** — Closed-loop environmental tropism (gravitropism, phototropism, substrate-grasping attraction), Pipe Model branch/limb thickening, and **substrate-contact foot-planting IK** (`plant_feet_to_substrate`) with anti-flagpole posture correction that keeps joint condyles, spines, and webbed membranes locked to their parent capsules.
 - **`bioforms.anatomy`** — Compositional 3D SDF skinning (tapered capsules, bulbous joint condyles, carapace ellipsoids, shingled armor plates, serrated hooked mandibles, spines/setae, clustered obsidian ocelli, **negative-SDF trypophobic dermal pores**, and **translucent joint webbing membranes**), **3D Gray-Scott reaction-diffusion (Turing) dermis** volumes, Marching Cubes watertight mesh extraction, **7-limb metachronal, skitter, and breathing kinematics**, and an **Arachnid / Uncanny morphological metrics** analyzer.
-- **`bioforms.critic`** — **Three-tier Horror Critic** for automated and hybrid-visual evolutionary selection:
+- **`bioforms.critic`** — **Three-tier Horror Critic** for automated and hybrid-visual evolutionary selection (zero paid APIs):
   - *Tier 1 (`SilhouetteHorrorCritic`)* — Fast deterministic CPU perceptual/silhouette & 3D posture scorer (isoperimetric spikiness, negative-space leg splay, chiral asymmetry, grounded foot contact, anti-flagpole penalty, dermal pores, and joint webbing).
-  - *Tier 2 (`contact_sheet`)* — Labeled multi-specimen contact-sheet rendering and structured `SelectionDecision` persistence for human or multimodal visual curation.
-  - *Tier 3 (`VLMHorrorCritic`)* — Pluggable Vision-Language Model critic (lazy-loaded ML dependencies; default `Qwen/Qwen2-VL-2B-Instruct`) scoring arachnid dread, alien unfamiliarity, organic believability, predatory silhouette, visceral detail, and artifact penalty.
-- **`bioforms.evolve`** — **Multi-bauplan parametric genome** (`BioformGenome`) spanning 4 cross-breedable alien body plans (`stalker`, `scolopendra`, `ocellar_crown`, `weaver`) that compile directly to editable `.l` L-system grammars, plus a diversity-preserving evolutionary breeder (`evolve_bioforms`) and step-by-step `EvolutionCampaign` runner.
-- **`bioforms.render`** — Deterministic 3D SDF raymarcher (iridescent wet chitin, 3D Turing pigmentation and dermal bump perturbation, `predator_horror` & `clinical` lighting presets, `stance` / `portrait` / `top_silhouette` camera presets, soft shadows, AO, obsidian ocelli reflections, ground contact shadows, ACES filmic tone mapping; optional Taichi acceleration), PyAV MP4 kinematic animation encoder, and watertight OBJ/PLY + `BioformScene` JSON exporters.
+  - *Tier 2 (`contact_sheet`)* — Labeled multi-specimen contact-sheet rendering and structured `SelectionDecision` persistence for human or local VLM curation.
+  - *Tier 3 & Hybrid (`VLMHorrorCritic`, `HybridHorrorCritic`, `HybridCampaignCurator`)* — Local HuggingFace VLM critic (`Qwen/Qwen2.5-VL-7B-Instruct` in 4-bit NF4 by default on CUDA, fitting free Colab T4 16 GB VRAM) with deterministic greedy decoding, Tier-1 fallback, and hybrid Tier-1 + contact-sheet curation.
+- **`bioforms.evolve`** — **Multi-bauplan parametric genome** (`BioformGenome`) spanning 4 cross-breedable alien body plans (`stalker`, `scolopendra`, `ocellar_crown`, `weaver`) that compile directly to editable `.l` L-system grammars, a diversity-preserving evolutionary breeder (`evolve_bioforms`), a checkpointed auto-resumable `EvolutionCampaign` with Bestiary exporter, and a **Local LLM Champion Structural Grammar Polisher** (`StructuralGrammarPolisher`) that reuses the loaded local VLM to propose sandbox-validated structural `.l` mutations.
+- **`bioforms.render`** — Deterministic 3D SDF raymarcher with **PyTorch CUDA (`backend="auto"|"torch"`) + Numba/NumPy CPU (`backend="numpy"`)** backends (iridescent wet chitin, 3D Turing pigmentation and dermal bump perturbation, `predator_horror` & `clinical` lighting presets, `stance` / `portrait` / `top_silhouette` camera presets, soft shadows, AO, obsidian ocelli reflections, ground contact shadows, ACES filmic tone mapping), PyAV MP4 kinematic animation encoder, and watertight OBJ/PLY + `BioformScene` JSON exporters.
 
 ## Extended L-System Anatomy Symbols
 
@@ -80,7 +80,14 @@ python3 -m bioforms animate grammars/heptamorphoid_reaper.l \
   --mode skitter --frames 36 --out renders/reaper_skitter.mp4
 
 # Evolutionarily breed diverse, high-Arachnid-Index alien bioform grammars across all 4 baupläne
-python3 -m bioforms evolve --generations 10 --pop 18 --top 4 --render-top --out-dir evolved/
+python3 -m bioforms evolve --generations 10 --pop 18 --top 4 --critic silhouette --render-top --out-dir evolved/
+
+# Run or auto-resume a checkpointed hybrid Tier-1 + local VLM campaign with LLM structural polishing & Bestiary export
+python3 -m bioforms campaign \
+  --out-dir evolved_campaign \
+  --generations 8 --pop 12 --curator hybrid_vlm \
+  --vlm-model Qwen/Qwen2.5-VL-7B-Instruct \
+  --polish-every 4 --export-bestiary renders/bestiary --animate-top 3
 
 # Export watertight Marching Cubes OBJ/PLY + Cosmic Engine BioformScene JSON interchange
 python3 -m bioforms export grammars/heptamorphoid_stalker.l \
@@ -89,3 +96,11 @@ python3 -m bioforms export grammars/heptamorphoid_stalker.l \
 # Run test suite
 pytest -q
 ```
+
+## Google Colab Studio (GPU + Local VLM, Zero API Cost)
+
+Open [`notebooks/colab_bioforms_studio.ipynb`](notebooks/colab_bioforms_studio.ipynb) on Google Colab (T4 / L4 / A100 GPU) to run a fully local, zero-API-cost evolutionary studio with:
+- Automatic PyTorch CUDA SDF raymarching (`backend="auto"`)
+- Local `Qwen/Qwen2.5-VL-7B-Instruct` in 4-bit NF4 (`pip install -e ".[vlm]"`) powering both hybrid contact-sheet curation and champion structural `.l` grammar polishing from a single loaded model
+- Google Drive per-generation checkpointing and automatic resume across disconnects
+- End-to-end Bestiary export (hero & portrait PNGs, MP4 animations, watertight OBJ, and `BioformScene` JSON)

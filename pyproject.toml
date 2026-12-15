@@ -18,7 +18,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gpu = ["taichi>=1.7.0"]
+gpu = ["taichi>=1.7.0", "torch>=2.1.0"]
+vlm = [
+    "torch>=2.1.0",
+    "transformers>=4.46.0",
+    "accelerate>=0.34.0",
+    "bitsandbytes>=0.43.0",
+    "qwen-vl-utils>=0.0.8",
+]
 dev = ["pytest>=7.4.0"]
 
 [project.scripts]

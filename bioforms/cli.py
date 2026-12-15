@@ -11,7 +11,14 @@ from .lsystem.turtle import BioformTurtle
 from .anatomy.metrics import analyze_bioform
 from .anatomy.primitives import BioformScene
 from .anatomy.turing import TURING_PRESETS
-from .evolve import evolve_bioforms
+from .critic import (
+    DEFAULT_VLM_MODEL,
+    HybridCampaignCurator,
+    HybridHorrorCritic,
+    SilhouetteHorrorCritic,
+    VLMHorrorCritic,
+)
+from .evolve import EvolutionCampaign, StructuralGrammarPolisher, evolve_bioforms
 from .evolve.breeder import save_evolved_elites
 from .render.raymarch import CameraConfig, render_animation_mp4, render_bioform, save_png
 from .render.export import export_capsule_obj, export_sdf_obj, export_sdf_ply
@@ -69,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ren.add_argument("--turing", choices=sorted(TURING_PRESETS.keys()), default=None, help="Override 3D Turing surface preset")
     p_ren.add_argument("--lighting", choices=["predator_horror", "clinical"], default="predator_horror")
     p_ren.add_argument("--camera", choices=["stance", "portrait", "top_silhouette"], default="stance")
+    p_ren.add_argument("--backend", choices=["auto", "torch", "numpy"], default="auto", help="Raymarch backend")
     p_ren.add_argument("--out", required=True, help="Output PNG path")
 
     # animate
@@ -85,6 +93,9 @@ def main(argv: list[str] | None = None) -> int:
     p_anim.add_argument("--elevation", type=float, default=24.0)
     p_anim.add_argument("--turntable", type=float, default=45.0)
     p_anim.add_argument("--turing", choices=sorted(TURING_PRESETS.keys()), default=None)
+    p_anim.add_argument("--lighting", choices=["predator_horror", "clinical"], default="predator_horror")
+    p_anim.add_argument("--camera", choices=["stance", "portrait", "top_silhouette"], default="stance")
+    p_anim.add_argument("--backend", choices=["auto", "torch", "numpy"], default="auto")
     p_anim.add_argument("--out", required=True, help="Output MP4 path")
 
     # evolve
@@ -94,10 +105,39 @@ def main(argv: list[str] | None = None) -> int:
     p_evo.add_argument("--top", type=int, default=4, help="Number of diverse elite species to save")
     p_evo.add_argument("--seed", type=int, default=42)
     p_evo.add_argument("--any-symmetry", action="store_true", help="Do not bias toward 7-fold heptamerous symmetry")
+    p_evo.add_argument("--critic", choices=["none", "silhouette", "vlm", "hybrid"], default="none")
+    p_evo.add_argument("--render-for-critic", action="store_true", help="Render thumbnail per specimen for visual critics")
+    p_evo.add_argument("--vlm-model", default=DEFAULT_VLM_MODEL, help="Local HuggingFace VLM model ID")
+    p_evo.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization (use fp16/bf16)")
+    p_evo.add_argument("--backend", choices=["auto", "torch", "numpy"], default="auto")
     p_evo.add_argument("--out-dir", default="evolved", help="Directory to save evolved .l grammars and evolution_log.json")
     p_evo.add_argument("--render-top", action="store_true", help="Also render PNG stills for the saved elites")
     p_evo.add_argument("--width", type=int, default=384)
     p_evo.add_argument("--height", type=int, default=384)
+
+    # campaign (resumable Colab/local contact-sheet + local VLM + structural polisher)
+    p_camp = sub.add_parser(
+        "campaign",
+        help="Run or resume a checkpointed contact-sheet evolution campaign with local VLM curation & structural polishing",
+    )
+    p_camp.add_argument("--out-dir", default="evolved_campaign", help="Persistent campaign directory (e.g. Google Drive path)")
+    p_camp.add_argument("--generations", type=int, default=8)
+    p_camp.add_argument("--pop", type=int, default=12)
+    p_camp.add_argument("--seed", type=int, default=2026)
+    p_camp.add_argument("--thumb-size", type=int, default=192)
+    p_camp.add_argument("--curator", choices=["hybrid_vlm", "contact_vlm", "tier1"], default="hybrid_vlm")
+    p_camp.add_argument("--select-k", type=int, default=4, help="Number of parents selected per generation")
+    p_camp.add_argument("--vlm-model", default=DEFAULT_VLM_MODEL, help="Local HuggingFace VLM model ID")
+    p_camp.add_argument("--no-4bit", action="store_true", help="Disable 4-bit NF4 quantization (use fp16/bf16)")
+    p_camp.add_argument("--polish-every", type=int, default=0, help="Run LLM structural polisher every N generations (0=off)")
+    p_camp.add_argument("--no-polish-final", action="store_true", help="Skip final champion structural polishing")
+    p_camp.add_argument("--polish-top-k", type=int, default=2, help="Number of top elites to structurally polish")
+    p_camp.add_argument("--polish-attempts", type=int, default=2, help="LLM structural mutation attempts per champion")
+    p_camp.add_argument("--no-resume", action="store_true", help="Start fresh from generation 0 instead of resuming checkpoints")
+    p_camp.add_argument("--export-bestiary", default=None, help="Optional directory to export final Bestiary assets")
+    p_camp.add_argument("--bestiary-top", type=int, default=6)
+    p_camp.add_argument("--animate-top", type=int, default=0, help="Also render MP4 animations for top N bestiary champions")
+    p_camp.add_argument("--backend", choices=["auto", "torch", "numpy"], default="auto")
 
     # export
     p_exp = sub.add_parser("export", help="Export watertight SDF OBJ/PLY and/or Cosmic Engine JSON scene")
@@ -124,12 +164,28 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "evolve":
+        critic = None
+        render_for_critic = bool(args.render_for_critic)
+        load_4bit = False if args.no_4bit else None
+        if args.critic == "silhouette":
+            critic = SilhouetteHorrorCritic()
+        elif args.critic == "vlm":
+            critic = VLMHorrorCritic(model_name=args.vlm_model, load_in_4bit=load_4bit)
+            render_for_critic = True
+        elif args.critic == "hybrid":
+            vlm = VLMHorrorCritic(model_name=args.vlm_model, load_in_4bit=load_4bit)
+            critic = HybridHorrorCritic(vlm_critic=vlm)
+            render_for_critic = True
+
         elites, history = evolve_bioforms(
             generations=args.generations,
             pop_size=args.pop,
             elite_count=args.top,
             seed=args.seed,
             prefer_heptamerous=not args.any_symmetry,
+            critic=critic,
+            render_for_critic=render_for_critic,
+            backend=args.backend,
         )
         saved = save_evolved_elites(elites, history, args.out_dir)
         print(f"Evolution complete ({args.generations} gens x {args.pop} pop). Top {len(elites)} diverse elites:")
@@ -141,10 +197,79 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.render_top:
                 sc = build_scene_from_grammar(g_path)
-                img = render_bioform(sc, camera=CameraConfig(width=args.width, height=args.height, azimuth_deg=28.0, elevation_deg=24.0))
+                img = render_bioform(
+                    sc,
+                    camera=CameraConfig(
+                        width=args.width,
+                        height=args.height,
+                        azimuth_deg=28.0,
+                        elevation_deg=24.0,
+                        backend=args.backend,
+                    ),
+                )
                 png_path = g_path.with_suffix(".png")
                 save_png(img, png_path)
                 print(f"       rendered {png_path}")
+        return 0
+
+    if args.command == "campaign":
+        load_4bit = False if args.no_4bit else None
+        vlm = None
+        if args.curator in ("hybrid_vlm", "contact_vlm"):
+            vlm = VLMHorrorCritic(model_name=args.vlm_model, load_in_4bit=load_4bit)
+
+        curator = HybridCampaignCurator(
+            mode=args.curator,
+            vlm_critic=vlm,
+            select_k=args.select_k,
+        )
+        polisher = None
+        if vlm is not None and (args.polish_every > 0 or not args.no_polish_final):
+            polisher = StructuralGrammarPolisher(
+                vlm_critic=vlm,
+                score_critic=SilhouetteHorrorCritic(),
+                backend=args.backend,
+                thumb_size=args.thumb_size,
+            )
+
+        camp = EvolutionCampaign(
+            campaign_dir=args.out_dir,
+            pop_size=args.pop,
+            seed=args.seed,
+            thumb_size=args.thumb_size,
+            backend=args.backend,
+        )
+
+        def _log_gen(gen, sheet_path, specs, dec):
+            best = max(specs, key=lambda s: s.fitness)
+            print(
+                f"[Gen {gen:02d}] best={best.lineage_id} ({best.genome.bauplan}) H={best.fitness:.3f} "
+                f"selected={dec.selected_ids} vetoed={dec.vetoed_ids} -> {sheet_path}"
+            )
+
+        summary = camp.run_campaign(
+            generations=args.generations,
+            curator=curator,
+            polisher=polisher,
+            polish_every=args.polish_every,
+            polish_top_k=args.polish_top_k,
+            polish_attempts=args.polish_attempts,
+            polish_final=not args.no_polish_final,
+            auto_resume=not args.no_resume,
+            on_generation_complete=_log_gen,
+        )
+        print(
+            f"Campaign complete in {summary['campaign_dir']} "
+            f"(resumed_from_gen={summary['resumed_from_gen']}, "
+            f"accepted_structural_mutants={len(summary['accepted_mutants'])})"
+        )
+        if args.export_bestiary:
+            md_path = camp.export_bestiary(
+                args.export_bestiary,
+                top_k=args.bestiary_top,
+                animate_top=args.animate_top,
+            )
+            print(f"Exported Bestiary: {md_path}")
         return 0
 
     scene = build_scene_from_grammar(
@@ -171,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
             ground_plane=not args.no_ground,
             lighting_preset=args.lighting,
             camera_preset=args.camera,
+            backend=args.backend,
         )
         img = render_bioform(scene, camera=cam)
         out = save_png(img, args.out)
@@ -185,6 +311,9 @@ def main(argv: list[str] | None = None) -> int:
             height=args.height,
             azimuth_deg=args.azimuth,
             elevation_deg=args.elevation,
+            lighting_preset=args.lighting,
+            camera_preset=args.camera,
+            backend=args.backend,
         )
         out = render_animation_mp4(
             scene,
