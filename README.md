@@ -9,6 +9,7 @@ Split cleanly from `cosmic_engine` so alien morphology development can move rapi
 - **`bioforms.lsystem`** — Parametric, stochastic, conditional, and **branch-aware context-sensitive** (ABOP §1.6.3) L-system parser and rewriter with seeded deterministic RNG, nested expression evaluation, and an extended exotic-anatomy 3D turtle.
 - **`bioforms.biosim`** — Closed-loop environmental tropism (gravitropism, phototropism, substrate-grasping attraction), Pipe Model branch/limb thickening, and **substrate-contact foot-planting IK** (`plant_feet_to_substrate`) with anti-flagpole posture correction that keeps joint condyles, spines, and webbed membranes locked to their parent capsules.
 - **`bioforms.anatomy`** — Compositional 3D SDF skinning (tapered capsules, bulbous joint condyles, carapace ellipsoids, shingled armor plates, serrated hooked mandibles, spines/setae, clustered obsidian ocelli, **negative-SDF trypophobic dermal pores**, and **translucent joint webbing membranes**), **3D Gray-Scott reaction-diffusion (Turing) dermis** volumes, Marching Cubes watertight mesh extraction, **7-limb metachronal, skitter, and breathing kinematics**, and an **Arachnid / Uncanny morphological metrics** analyzer.
+- **`bioforms.beastmaker`** — Planetary exobiology & BeastMaker morphology engine: parses planetary UWP (`Size`, `Atmosphere`, `Hydrographics`) for gravity/atmosphere/terrain modifiers, rolls ecological niches, locomotion, `A-B-CD-EF-G` body structure (Asymmetrical/Bilateral/Trilateral/Radial symmetry, headed or headless torso-brain layouts, limb groups `A/L/M/W/F/N`, tails/proboscis/antennae), skeleton/skin/fluids/armor/manipulators/weapons, size/profile/density biomechanics, 6-entry terrain **Beast Encounter Tables**, and compiles any generated beast directly into an editable 3D `.l` L-system + `BioformScene`.
 - **`bioforms.critic`** — **Three-tier Horror Critic** for automated and hybrid-visual evolutionary selection (zero paid APIs):
   - *Tier 1 (`SilhouetteHorrorCritic`)* — Fast deterministic CPU perceptual/silhouette & 3D posture scorer (isoperimetric spikiness, negative-space leg splay, chiral asymmetry, grounded foot contact, anti-flagpole penalty, dermal pores, and joint webbing).
   - *Tier 2 (`contact_sheet`)* — Labeled multi-specimen contact-sheet rendering and structured `SelectionDecision` persistence for human or local VLM curation.
@@ -92,6 +93,17 @@ python3 -m bioforms campaign \
 # Export watertight Marching Cubes OBJ/PLY + Cosmic Engine BioformScene JSON interchange
 python3 -m bioforms export grammars/heptamorphoid_stalker.l \
   --iter 3 --out renders/stalker.obj --scene-json renders/stalker.json
+
+# Generate a planetary BeastMaker alien creature (UWP -> morphology -> 3D L-system -> SDF render)
+python3 -m bioforms beast \
+  --uwp A788899-C --world Regina --terrain Exotic --niche Carnivore \
+  --symmetry Radial --limbs-per-group 7 --seed 42 \
+  --grammar-out renders/regina_beast.l --out renders/regina_beast.png
+
+# Generate a full 6-entry planetary terrain Beast Encounter Table + rendered contact sheet
+python3 -m bioforms beast \
+  --uwp A788899-C --world Regina --terrain Exotic \
+  --encounter-table --out renders/regina_exotic_bet.png --json-out renders/regina_exotic_bet.json
 
 # Run test suite
 pytest -q

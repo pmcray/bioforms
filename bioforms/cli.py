@@ -11,12 +11,21 @@ from .lsystem.turtle import BioformTurtle
 from .anatomy.metrics import analyze_bioform
 from .anatomy.primitives import BioformScene
 from .anatomy.turing import TURING_PRESETS
+from .beastmaker import (
+    WorldEnvironment,
+    compile_beast_to_lsystem,
+    compile_beast_to_scene,
+    format_encounter_table,
+    generate_beast,
+    generate_encounter_table,
+)
 from .critic import (
     DEFAULT_VLM_MODEL,
     HybridCampaignCurator,
     HybridHorrorCritic,
     SilhouetteHorrorCritic,
     VLMHorrorCritic,
+    render_contact_sheet,
 )
 from .evolve import EvolutionCampaign, StructuralGrammarPolisher, evolve_bioforms
 from .evolve.breeder import save_evolved_elites
@@ -138,6 +147,36 @@ def main(argv: list[str] | None = None) -> int:
     p_camp.add_argument("--bestiary-top", type=int, default=6)
     p_camp.add_argument("--animate-top", type=int, default=0, help="Also render MP4 animations for top N bestiary champions")
     p_camp.add_argument("--backend", choices=["auto", "torch", "numpy"], default="auto")
+
+    # beast (BeastMaker planetary exobiology generator + 3D compiler + encounter tables)
+    p_bst = sub.add_parser(
+        "beast",
+        help="Generate a planetary BeastMaker alien creature (or 6-entry terrain Encounter Table) and optionally render/export it in 3D",
+    )
+    p_bst.add_argument("--uwp", default="A788899-C", help="Planetary UWP string (e.g. A788899-C, X432000-0)")
+    p_bst.add_argument("--world", default="Unnamed World", help="World name")
+    p_bst.add_argument("--name", default=None, help="Explicit beast name")
+    p_bst.add_argument("--seed", type=int, default=42)
+    p_bst.add_argument("--terrain", default=None, help="Native terrain override (e.g. Exotic, Mountain, Ocean, Wetland)")
+    p_bst.add_argument("--niche", default=None, help="Ecological niche override (Producer/Herbivore/Omnivore/Carnivore/Scavenger)")
+    p_bst.add_argument("--locomotion", default=None, help="Locomotion override (Walker/Flyer/Amphibian/Aquatic/Diver/Swimmer/etc.)")
+    p_bst.add_argument("--symmetry", default=None, help="Symmetry override (Asymmetrical/Bilateral/Trilateral/Radial)")
+    p_bst.add_argument("--limbs-per-group", type=int, default=None, help="Limbs per group (e.g. 7 for radial heptamorphoid)")
+    p_bst.add_argument("--profile", default=None, help="Body profile override (Sheet..Globular)")
+    p_bst.add_argument("--skeleton", default=None, help="Skeleton override (e.g. Exoskeleton, Segmented Shell, Fluid Interior Sacs)")
+    p_bst.add_argument("--skin", default=None, help="Skin/integument override (e.g. Plates, Spines, Scales, Leather)")
+    p_bst.add_argument("--weapon", default=None, help="Weapon override (e.g. Claws, Tusks, Sting, Thag, Horns, Spikes)")
+    p_bst.add_argument("--encounter-table", action="store_true", help="Generate a 6-entry terrain Beast Encounter Table (P/H/O/C/S/Event)")
+    p_bst.add_argument("--out", default=None, help="Optional PNG render path (or contact sheet PNG when --encounter-table is set)")
+    p_bst.add_argument("--grammar-out", default=None, help="Optional output `.l` L-system grammar path")
+    p_bst.add_argument("--json-out", default=None, help="Optional output BeastProfile / EncounterTable JSON path")
+    p_bst.add_argument("--export-obj", default=None, help="Optional output watertight SDF `.obj` mesh path")
+    p_bst.add_argument("--resolution", type=int, default=72, help="Marching Cubes resolution when --export-obj is set")
+    p_bst.add_argument("--width", type=int, default=384)
+    p_bst.add_argument("--height", type=int, default=384)
+    p_bst.add_argument("--lighting", choices=["predator_horror", "clinical"], default="predator_horror")
+    p_bst.add_argument("--camera", choices=["stance", "portrait", "top_silhouette"], default="stance")
+    p_bst.add_argument("--backend", choices=["auto", "torch", "numpy"], default="auto")
 
     # export
     p_exp = sub.add_parser("export", help="Export watertight SDF OBJ/PLY and/or Cosmic Engine JSON scene")
@@ -270,6 +309,98 @@ def main(argv: list[str] | None = None) -> int:
                 animate_top=args.animate_top,
             )
             print(f"Exported Bestiary: {md_path}")
+        return 0
+
+    if args.command == "beast":
+        world = WorldEnvironment.from_uwp(args.uwp, world_name=args.world)
+        if args.encounter_table:
+            terrain_name = args.terrain or "Exotic"
+            entries = generate_encounter_table(world=world, terrain=terrain_name, seed=args.seed)
+            print(format_encounter_table(entries, world=world, terrain=terrain_name))
+            if args.json_out:
+                import json
+
+                jp = Path(args.json_out)
+                jp.parent.mkdir(parents=True, exist_ok=True)
+                jp.write_text(
+                    json.dumps(
+                        {"world": world.to_dict(), "terrain": terrain_name, "entries": [e.to_dict() for e in entries]},
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                print(f"Saved encounter table JSON: {jp}")
+            if args.out:
+                cam = CameraConfig(
+                    width=args.width,
+                    height=args.height,
+                    lighting_preset=args.lighting,
+                    camera_preset=args.camera,
+                    backend=args.backend,
+                )
+                sheet_items = []
+                for e in entries:
+                    if e.beast is None:
+                        continue
+                    sc = compile_beast_to_scene(e.beast)
+                    img = render_bioform(sc, camera=cam)
+                    sub_txt = f"{e.niche_code}:{e.beast.subniche[:10]} {e.beast.structure.overview_code}"
+                    sheet_items.append((f"1D={e.roll} {e.beast.structure.symmetry[:5]}", img, sub_txt))
+                sheet_path = render_contact_sheet(
+                    sheet_items,
+                    args.out,
+                    cols=min(3, len(sheet_items)),
+                    title=f"Beast Encounter Table — {world.world_name} ({world.uwp}) | {terrain_name}",
+                )
+                print(f"Rendered encounter contact sheet: {sheet_path}")
+            return 0
+
+        beast = generate_beast(
+            seed=args.seed,
+            world=world,
+            name=args.name,
+            terrain=args.terrain,
+            niche=args.niche,
+            locomotion=args.locomotion,
+            symmetry=args.symmetry,
+            limbs_per_group=args.limbs_per_group,
+            profile=args.profile,
+            skeleton=args.skeleton,
+            skin=args.skin,
+            weapon=args.weapon,
+        )
+        print(beast.summary())
+
+        if args.json_out:
+            jp = beast.save_json(args.json_out)
+            print(f"Saved beast profile JSON: {jp}")
+
+        grammar_text = compile_beast_to_lsystem(beast)
+        if args.grammar_out:
+            gp = Path(args.grammar_out)
+            gp.parent.mkdir(parents=True, exist_ok=True)
+            gp.write_text(grammar_text, encoding="utf-8")
+            print(f"Saved L-system grammar: {gp}")
+
+        if args.out or args.export_obj:
+            sc = compile_beast_to_scene(beast)
+            report = analyze_bioform(sc)
+            print(report.summary())
+            if args.out:
+                cam = CameraConfig(
+                    width=args.width,
+                    height=args.height,
+                    lighting_preset=args.lighting,
+                    camera_preset=args.camera,
+                    backend=args.backend,
+                )
+                img = render_bioform(sc, camera=cam)
+                out_p = save_png(img, args.out)
+                print(f"Rendered beast still: {out_p}")
+            if args.export_obj:
+                sc.ground_to_y0()
+                nv, nf = export_sdf_obj(sc, args.export_obj, resolution=args.resolution)
+                print(f"Exported watertight mesh: {args.export_obj} ({nv} vertices, {nf} faces)")
         return 0
 
     scene = build_scene_from_grammar(
