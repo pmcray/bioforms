@@ -285,3 +285,6 @@ def test_colab_notebook_is_valid_json():
     assert "Qwen/Qwen2.5-VL-7B-Instruct" in code_blob
     assert "EvolutionCampaign" in code_blob
     assert "StructuralGrammarPolisher" in code_blob
+    assert "generate_beast" in code_blob
+    assert "generate_encounter_table" in code_blob
+    assert "compile_beast_to_scene" in code_blob
