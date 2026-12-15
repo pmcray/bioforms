@@ -271,7 +271,15 @@ class VLMHorrorCritic(HorrorCritic):
         # Drop None values (e.g. device_map=None on CPU)
         load_kwargs = {k: v for k, v in load_kwargs.items() if v is not None}
 
-        self._processor = AutoProcessor.from_pretrained(self.model_name)
+        # Cap vision token budget for large contact sheets so 7B VLMs stay safely within Colab T4 16GB VRAM
+        try:
+            self._processor = AutoProcessor.from_pretrained(
+                self.model_name,
+                min_pixels=256 * 28 * 28,
+                max_pixels=1280 * 28 * 28,
+            )
+        except TypeError:
+            self._processor = AutoProcessor.from_pretrained(self.model_name)
 
         # Prefer modern AutoModelForImageTextToText (supports Qwen2.5-VL, Qwen2-VL, etc.)
         model_cls = getattr(transformers, "AutoModelForImageTextToText", None)
@@ -322,7 +330,11 @@ class VLMHorrorCritic(HorrorCritic):
                 do_sample=False,
             )
         trimmed = output_ids[:, inputs.input_ids.shape[1] :]
-        return self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        decoded = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        if torch.cuda.is_available():
+            del inputs, output_ids, trimmed
+            torch.cuda.empty_cache()
+        return decoded
 
     def score(
         self,
